@@ -10,7 +10,6 @@ import { Session, SessionEndReason, SessionMethod } from './session.schema';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HISTORY_DAYS = 30;
 const HISTORY_LIMIT = 15;
-const ROTATION_GRACE_MS = 60 * 1000;
 const TOUCH_INTERVAL_MS = 60 * 1000;
 
 export type SessionContext = {
@@ -120,15 +119,7 @@ export class SessionsService {
         const session = await this.SessionModel.findOne({
             endedAt: { $exists: false },
             expiresAt: { $gt: now },
-            $or: [
-                { tokenHash },
-                {
-                    previousTokenHash: tokenHash,
-                    rotatedAt: {
-                        $gte: new Date(now.getTime() - ROTATION_GRACE_MS),
-                    },
-                },
-            ],
+            $or: [{ tokenHash }, { previousTokenHash: tokenHash }],
         });
 
         if (!session) {

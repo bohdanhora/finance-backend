@@ -187,7 +187,7 @@ describe('SessionsService', () => {
         );
     });
 
-    it('rotates the refresh token and lets the previous one through only for a short while', async () => {
+    it('rotates the refresh token and keeps the previous one valid until the new one is used', async () => {
         const { service, sessions } = createService();
         const first = await service.start(userId, SessionMethod.PASSWORD);
 
@@ -195,11 +195,16 @@ describe('SessionsService', () => {
         expect(second?.sessionId).toBe(first.sessionId);
         expect(second?.refreshToken).not.toBe(first.refreshToken);
 
-        const raced = await service.rotate(first.refreshToken);
-        expect(raced?.sessionId).toBe(first.sessionId);
+        sessions.docs[0].rotatedAt = new Date(
+            Date.now() - 2 * 24 * 60 * 60 * 1000,
+        );
+        const lost = await service.rotate(first.refreshToken);
+        expect(lost?.sessionId).toBe(first.sessionId);
 
-        sessions.docs[0].rotatedAt = new Date(Date.now() - 5 * 60 * 1000);
+        const third = await service.rotate(lost!.refreshToken);
+        expect(third?.sessionId).toBe(first.sessionId);
         expect(await service.rotate(first.refreshToken)).toBeNull();
+        expect(await service.rotate(second!.refreshToken)).toBeNull();
         expect(await service.rotate('made-up')).toBeNull();
     });
 
