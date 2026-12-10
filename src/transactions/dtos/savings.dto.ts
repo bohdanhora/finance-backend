@@ -28,6 +28,10 @@ export enum SavingsStorage {
     CARD = 'card',
 }
 
+export const GOAL_PHOTO_MAX_LENGTH = 200_000;
+export const GOAL_IMAGE_PATTERN =
+    /^(https:\/\/\S{1,1990}|data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+)$/;
+
 export enum PurchasePaymentSource {
     CASH = 'cash',
     CARD = 'card',
@@ -96,9 +100,9 @@ export class SavingsGoalDto {
 
     @IsOptional()
     @IsString()
-    @MaxLength(2000)
-    @Matches(/^https:\/\/\S+$/, {
-        message: 'image must be an https link',
+    @MaxLength(GOAL_PHOTO_MAX_LENGTH)
+    @Matches(GOAL_IMAGE_PATTERN, {
+        message: 'image must be an https link or a JPEG, PNG or WebP image',
     })
     image?: string;
 
