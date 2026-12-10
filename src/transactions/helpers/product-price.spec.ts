@@ -26,6 +26,24 @@ describe('parseAmount', () => {
 });
 
 describe('parseProductPrice', () => {
+    it('takes the price of the variant named like the page', () => {
+        const html = `<html><head><title>Phone 128GB Black (A1) | Shop</title>
+            <script type="application/ld+json">
+            {"@graph":[{"@type":"ProductGroup","name":"Phone","hasVariant":[
+              {"@type":"Product","name":"Phone 128GB Blue (A2)",
+               "offers":{"@type":"AggregateOffer","lowPrice":"22409","priceCurrency":"UAH"}},
+              {"@type":"Product","name":"Phone 128GB Black (A1)",
+               "offers":{"@type":"AggregateOffer","lowPrice":"37999","priceCurrency":"UAH"}}
+            ]}]}
+            </script></head><body><h1>Phone 128GB Black (A1)</h1>
+            <span class="price">2 000 грн</span></body></html>`;
+
+        expect(parseProductPrice(html)).toEqual({
+            price: 37999,
+            currency: 'UAH',
+        });
+    });
+
     it('reads JSON-LD offers', () => {
         const html = `<html><head><script type="application/ld+json">
             {"@type":"Product","name":"Sony WH-1000XM5",

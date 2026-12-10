@@ -207,8 +207,30 @@ const priceFromNodes = (
     return null;
 };
 
+const sameText = (value: unknown, other: string | undefined) =>
+    typeof value === 'string' &&
+    Boolean(other) &&
+    cleanTitle(value)?.toLowerCase() === other?.toLowerCase();
+
+const withVariants = (html: string): Record<string, unknown>[] => {
+    const heading = confirmedHeading(html);
+
+    return productNodes(html).flatMap((node) => {
+        const variants = flattenJsonLd(node.hasVariant).filter(isProductNode);
+        const matching = variants.filter((variant) =>
+            sameText(variant.name, heading),
+        );
+
+        return [
+            node,
+            ...matching,
+            ...variants.filter((variant) => !matching.includes(variant)),
+        ];
+    });
+};
+
 const fromJsonLd = (html: string): ParsedProductPrice | null => {
-    const products = productNodes(html).flatMap((node) =>
+    const products = withVariants(html).flatMap((node) =>
         flattenJsonLd(node.offers),
     );
 

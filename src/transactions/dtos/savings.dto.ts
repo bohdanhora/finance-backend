@@ -28,6 +28,22 @@ export enum SavingsStorage {
     CARD = 'card',
 }
 
+export enum PurchasePaymentSource {
+    CASH = 'cash',
+    CARD = 'card',
+    CREDIT = 'credit',
+    OTHER = 'other',
+}
+
+export const purchaseSourceStorage = (
+    source: PurchasePaymentSource,
+): SavingsStorage | null =>
+    source === PurchasePaymentSource.CARD
+        ? SavingsStorage.CARD
+        : source === PurchasePaymentSource.CASH
+          ? SavingsStorage.CASH
+          : null;
+
 export enum SavingsOperationType {
     DEPOSIT = 'deposit',
     WITHDRAWAL = 'withdrawal',
@@ -108,8 +124,8 @@ export class SavingsGoalPayloadDto {
 }
 
 export class SavingsPurchaseDeductionDto {
-    @IsEnum(SavingsStorage)
-    storage: SavingsStorage;
+    @IsEnum(PurchasePaymentSource)
+    storage: PurchasePaymentSource;
 
     @IsEnum(SavingsCurrency)
     currency: SavingsCurrency;
@@ -133,6 +149,18 @@ export class DeleteSavingsGoalDto {
     @ValidateNested({ each: true })
     @Type(() => SavingsPurchaseDeductionDto)
     deductions?: SavingsPurchaseDeductionDto[];
+
+    @ValidateIf(
+        (payload: DeleteSavingsGoalDto) =>
+            payload.purchasedWithSavings === true,
+    )
+    @IsNumber()
+    @Min(0.01)
+    finalPrice?: number;
+
+    @IsOptional()
+    @IsEnum(SavingsCurrency)
+    finalCurrency?: SavingsCurrency;
 
     @IsOptional()
     @IsDateString()

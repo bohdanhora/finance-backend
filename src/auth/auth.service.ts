@@ -76,6 +76,7 @@ export class AuthService {
             transactions: [],
             savingsGoals: [],
             savingsOperations: [],
+            closedGoals: [],
         });
     }
 
@@ -487,6 +488,7 @@ export class AuthService {
                 transactions: [],
                 savingsGoals: [],
                 savingsOperations: [],
+                closedGoals: [],
             });
         }
 

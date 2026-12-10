@@ -83,6 +83,7 @@ export class TestAccountSeedService implements OnApplicationBootstrap {
                     transactions: [],
                     savingsGoals: [],
                     savingsOperations: [],
+                    closedGoals: [],
                 },
             },
             { upsert: true },

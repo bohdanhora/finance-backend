@@ -236,6 +236,22 @@ export class TransactionsController {
         return this.transactionsService.addSavingsOperation(data, req);
     }
 
+    @Delete('savings/closed-goals/:id')
+    async deleteClosedGoal(
+        @Param('id') id: string,
+        @Req() req: AuthenticatedRequest,
+    ) {
+        return this.transactionsService.deleteClosedGoal(id, req);
+    }
+
+    @Post('savings/closed-goals/:id/restore')
+    async restoreClosedGoal(
+        @Param('id') id: string,
+        @Req() req: AuthenticatedRequest,
+    ) {
+        return this.transactionsService.restoreClosedGoal(id, req);
+    }
+
     @Delete('savings/operations/:id')
     async deleteSavingsOperation(
         @Param('id') id: string,

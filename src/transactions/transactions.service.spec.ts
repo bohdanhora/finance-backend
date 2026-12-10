@@ -5,6 +5,7 @@ import {
     EssentialsType,
 } from './dtos/essential-payments.dto';
 import {
+    PurchasePaymentSource,
     SavingsCurrency,
     SavingsOperationType,
     SavingsStorage,
@@ -999,7 +1000,12 @@ describe('TransactionsService shared savings', () => {
         expect(result.updatedOperations).toEqual([legacyOperation]);
         expect(transactionsModel.updateOne).toHaveBeenCalledWith(
             { userId: request.userId },
-            { $set: { savingsGoals: [] } },
+            {
+                $set: {
+                    savingsGoals: [],
+                    closedGoals: result.updatedClosedGoals,
+                },
+            },
         );
     });
 
@@ -1030,7 +1036,7 @@ describe('TransactionsService shared savings', () => {
             purchasedWithSavings: true,
             deductions: [
                 {
-                    storage: SavingsStorage.CARD,
+                    storage: PurchasePaymentSource.CARD,
                     currency: SavingsCurrency.USD,
                     amount: 150,
                 },
@@ -1057,9 +1063,128 @@ describe('TransactionsService shared savings', () => {
                 $set: {
                     savingsGoals: [],
                     savingsOperations: result.updatedOperations,
+                    closedGoals: result.updatedClosedGoals,
                 },
             },
         );
+        expect(result.updatedClosedGoals[0]).toEqual(
+            expect.objectContaining({
+                status: 'bought',
+                finalPrice: 150,
+                payments: [
+                    {
+                        source: PurchasePaymentSource.CARD,
+                        currency: SavingsCurrency.USD,
+                        amount: 150,
+                    },
+                ],
+            }),
+        );
+        expect(result.updatedClosedGoals[0].goal.id).toBe('laptop');
+    });
+
+    it('records a purchase on credit without touching savings', async () => {
+        const { service } = createService({
+            savingsGoals: [
+                {
+                    id: 'chair',
+                    name: 'Chair',
+                    targetAmount: 40000,
+                    currency: SavingsCurrency.UAH,
+                    monthlyContribution: 0,
+                    links: ['https://hotline.ua/chair/'],
+                    createdAt: date,
+                },
+            ],
+            savingsOperations: [],
+        });
+
+        const result = await service.deleteSavingsGoal('chair', request, {
+            purchasedWithSavings: true,
+            deductions: [
+                {
+                    storage: PurchasePaymentSource.CREDIT,
+                    currency: SavingsCurrency.UAH,
+                    amount: 30000,
+                },
+                {
+                    storage: PurchasePaymentSource.OTHER,
+                    currency: SavingsCurrency.UAH,
+                    amount: 10000,
+                },
+            ],
+            finalPrice: 39500,
+            date,
+        });
+
+        expect(result.updatedGoals).toEqual([]);
+        expect(result.updatedOperations).toEqual([]);
+        expect(result.updatedClosedGoals).toEqual([
+            expect.objectContaining({
+                status: 'bought',
+                finalPrice: 39500,
+                date,
+                payments: [
+                    {
+                        source: PurchasePaymentSource.CREDIT,
+                        currency: SavingsCurrency.UAH,
+                        amount: 30000,
+                    },
+                    {
+                        source: PurchasePaymentSource.OTHER,
+                        currency: SavingsCurrency.UAH,
+                        amount: 10000,
+                    },
+                ],
+            }),
+        ]);
+        expect(result.updatedClosedGoals[0].goal.name).toBe('Chair');
+    });
+
+    it('keeps a deleted goal in the closed list and restores it', async () => {
+        const { service, transactionsModel } = createService({
+            savingsGoals: [
+                {
+                    id: 'bike',
+                    name: 'Bike',
+                    targetAmount: 900,
+                    currency: SavingsCurrency.USD,
+                    monthlyContribution: 0,
+                    createdAt: date,
+                },
+            ],
+            savingsOperations: [],
+        });
+
+        const deleted = await service.deleteSavingsGoal('bike', request, {
+            purchasedWithSavings: false,
+        });
+
+        expect(deleted.updatedGoals).toEqual([]);
+        expect(deleted.updatedClosedGoals).toEqual([
+            expect.objectContaining({
+                status: 'deleted',
+                payments: [],
+            }),
+        ]);
+        expect(deleted.updatedClosedGoals[0].goal.name).toBe('Bike');
+
+        transactionsModel.findOne.mockResolvedValue({
+            userId: request.userId,
+            savingsGoals: [],
+            savingsOperations: [],
+            closedGoals: deleted.updatedClosedGoals,
+        });
+
+        const restored = await service.restoreClosedGoal(
+            deleted.updatedClosedGoals[0].id,
+            request,
+        );
+
+        expect(restored.updatedGoals).toEqual([
+            expect.objectContaining({ id: 'bike', name: 'Bike' }),
+        ]);
+        expect(restored.updatedClosedGoals).toEqual([]);
     });
 
     it('supports a purchase split across cash, bank, and currencies', async () => {
@@ -1098,12 +1223,12 @@ describe('TransactionsService shared savings', () => {
             purchasedWithSavings: true,
             deductions: [
                 {
-                    storage: SavingsStorage.CARD,
+                    storage: PurchasePaymentSource.CARD,
                     currency: SavingsCurrency.EUR,
                     amount: 800,
                 },
                 {
-                    storage: SavingsStorage.CASH,
+                    storage: PurchasePaymentSource.CASH,
                     currency: SavingsCurrency.USD,
                     amount: 200,
                 },
@@ -1157,7 +1282,7 @@ describe('TransactionsService shared savings', () => {
                 purchasedWithSavings: true,
                 deductions: [
                     {
-                        storage: SavingsStorage.CARD,
+                        storage: PurchasePaymentSource.CARD,
                         currency: SavingsCurrency.USD,
                         amount: 150,
                     },
@@ -1196,12 +1321,12 @@ describe('TransactionsService shared savings', () => {
                 purchasedWithSavings: true,
                 deductions: [
                     {
-                        storage: SavingsStorage.CARD,
+                        storage: PurchasePaymentSource.CARD,
                         currency: SavingsCurrency.USD,
                         amount: 100,
                     },
                     {
-                        storage: SavingsStorage.CARD,
+                        storage: PurchasePaymentSource.CARD,
                         currency: SavingsCurrency.USD,
                         amount: 100,
                     },

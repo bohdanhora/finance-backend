@@ -19,6 +19,7 @@ import {
 import { EncryptedSecret } from '../helpers/secret-cipher';
 import { CardRecord } from '../helpers/cards';
 import { PetState } from '../helpers/pet';
+import { ClosedGoal } from '../helpers/closed-goal';
 
 @Schema()
 export class AllTransactionsInfo {
@@ -56,6 +57,8 @@ export class AllTransactionsInfo {
     savingsGoals: SavingsGoal[];
     @Prop({ type: [SavingsOperationSchema], required: true, default: [] })
     savingsOperations: SavingsOperation[];
+    @Prop({ type: [Object], default: [] })
+    closedGoals: ClosedGoal[];
     @Prop({ type: StreakSchema })
     streak?: Streak;
     @Prop({ type: Object })

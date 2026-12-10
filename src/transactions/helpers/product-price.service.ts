@@ -14,10 +14,14 @@ export type ProductPriceResult = {
     currency?: string;
     title?: string;
     image?: string;
+    blocked?: boolean;
     checkedAt: string;
 };
 
+type LoadedPage = { html: string | null; blocked: boolean };
+
 const CACHE_TTL_MS = 15 * 60 * 1000;
+const FAILED_CACHE_TTL_MS = 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -67,16 +71,18 @@ export class ProductPriceService {
         const url = this.parseUrl(rawUrl);
         const cached = this.cache.get(url.href);
 
-        if (
-            cached &&
-            Date.now() - Date.parse(cached.checkedAt) < CACHE_TTL_MS
-        ) {
+        const ttl =
+            cached?.price === null && !cached.image
+                ? FAILED_CACHE_TTL_MS
+                : CACHE_TTL_MS;
+
+        if (cached && Date.now() - Date.parse(cached.checkedAt) < ttl) {
             return cached;
         }
 
         await this.assertPublicHost(url.hostname);
 
-        const html = await this.loadPage(url.href);
+        const { html, blocked } = await this.loadPage(url.href);
         const parsed = html ? parseProductPrice(html) : null;
         const result: ProductPriceResult = {
             url: url.href,
@@ -84,6 +90,7 @@ export class ProductPriceService {
             currency: parsed?.currency,
             title: html ? parsePageTitle(html) : undefined,
             image: html ? parseProductImage(html, url.href) : undefined,
+            ...(blocked ? { blocked } : {}),
             checkedAt: new Date().toISOString(),
         };
 
@@ -136,7 +143,7 @@ export class ProductPriceService {
         }
     }
 
-    private async loadPage(href: string): Promise<string | null> {
+    private async loadPage(href: string): Promise<LoadedPage> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
@@ -147,18 +154,26 @@ export class ProductPriceService {
                 signal: controller.signal,
             });
 
-            if (!response.ok || response.status === 202) return null;
+            if (!response.ok || response.status === 202) {
+                this.logger.warn(
+                    `Product page ${href} answered ${response.status}`,
+                );
+                return { html: null, blocked: true };
+            }
 
             const type = response.headers.get('content-type') ?? '';
             if (type && !type.includes('html') && !type.includes('xml'))
-                return null;
+                return { html: null, blocked: false };
 
-            return (await response.text()).slice(0, MAX_BODY_BYTES);
+            return {
+                html: (await response.text()).slice(0, MAX_BODY_BYTES),
+                blocked: false,
+            };
         } catch (error) {
             this.logger.warn(
                 `Could not read the product page ${href}: ${String(error)}`,
             );
-            return null;
+            return { html: null, blocked: true };
         } finally {
             clearTimeout(timer);
         }

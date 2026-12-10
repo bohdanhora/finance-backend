@@ -38,6 +38,7 @@ import {
     SavingsOperationPayloadDto,
     SavingsOperationType,
     SavingsStorage,
+    purchaseSourceStorage,
 } from './dtos/savings.dto';
 import {
     buildMonthRolloverUpdate,
@@ -59,6 +60,12 @@ import {
     resolveVisitDay,
 } from './helpers/streak';
 import { PetState, normalizePetState } from './helpers/pet';
+import {
+    ClosedGoal,
+    ClosedGoalStatus,
+    groupPurchasePayments,
+    restoredGoalId,
+} from './helpers/closed-goal';
 import {
     convertMainCurrencyAmounts,
     roundCurrency,
@@ -1219,6 +1226,8 @@ export class TransactionsService {
         {
             purchasedWithSavings = false,
             deductions,
+            finalPrice,
+            finalCurrency,
             date,
         }: DeleteSavingsGoalDto = {},
     ) {
@@ -1234,7 +1243,15 @@ export class TransactionsService {
         }
 
         const updatedGoals = goals.filter((goal) => goal.id !== id);
+        const closedDate = date ?? new Date().toISOString();
         let updatedOperations = operations;
+        let closedGoal: ClosedGoal = {
+            id: uuidv4(),
+            status: ClosedGoalStatus.DELETED,
+            goal,
+            date: closedDate,
+            payments: [],
+        };
 
         if (purchasedWithSavings) {
             if (!deductions?.length) {
@@ -1243,38 +1260,22 @@ export class TransactionsService {
                 );
             }
 
-            const groupedDeductions = deductions.reduce(
-                (grouped, deduction) => {
-                    const key = `${deduction.storage}:${deduction.currency}`;
-                    const current = grouped.get(key);
-                    grouped.set(key, {
-                        storage: deduction.storage,
-                        currency: deduction.currency,
-                        amount: roundCurrency(
-                            (current?.amount ?? 0) + deduction.amount,
-                        ),
-                    });
-                    return grouped;
-                },
-                new Map<
-                    string,
-                    {
-                        storage: SavingsStorage;
-                        currency: SavingsCurrency;
-                        amount: number;
-                    }
-                >(),
-            );
+            const payments = groupPurchasePayments(deductions);
 
-            for (const deduction of groupedDeductions.values()) {
+            const savingsPayments = payments.flatMap((payment) => {
+                const storage = purchaseSourceStorage(payment.source);
+                return storage ? [{ ...payment, storage }] : [];
+            });
+
+            for (const payment of savingsPayments) {
                 if (
                     roundCurrency(
                         this.getSavingsStorageBalance(
                             operations,
-                            deduction.storage,
-                            deduction.currency,
+                            payment.storage,
+                            payment.currency,
                         ),
-                    ) < deduction.amount
+                    ) < payment.amount
                 ) {
                     throw new BadRequestException(
                         'Not enough savings in one of the selected storages or currencies',
@@ -1282,26 +1283,37 @@ export class TransactionsService {
                 }
             }
 
-            const purchaseDate = date ?? new Date().toISOString();
-            const purchaseOperations: SavingsOperationDto[] = [
-                ...groupedDeductions.values(),
-            ].map((deduction) => ({
-                id: uuidv4(),
-                type: SavingsOperationType.WITHDRAWAL,
-                storage: deduction.storage,
-                amount: deduction.amount,
-                currency: deduction.currency,
-                date: purchaseDate,
-                note: goal.name,
-            }));
+            const purchaseOperations: SavingsOperationDto[] =
+                savingsPayments.map((payment) => ({
+                    id: uuidv4(),
+                    type: SavingsOperationType.WITHDRAWAL,
+                    storage: payment.storage,
+                    amount: payment.amount,
+                    currency: payment.currency,
+                    date: closedDate,
+                    note: goal.name,
+                }));
+            closedGoal = {
+                ...closedGoal,
+                status: ClosedGoalStatus.BOUGHT,
+                finalPrice: roundCurrency(finalPrice ?? goal.targetAmount),
+                finalCurrency: finalCurrency ?? goal.currency,
+                payments,
+            };
             updatedOperations = [...purchaseOperations, ...operations];
         }
+
+        const updatedClosedGoals = [
+            closedGoal,
+            ...(userData.closedGoals || []),
+        ];
 
         await this.AllTransactionsInfoModel.updateOne(
             { userId },
             {
                 $set: {
                     savingsGoals: updatedGoals,
+                    closedGoals: updatedClosedGoals,
                     ...(purchasedWithSavings
                         ? { savingsOperations: updatedOperations }
                         : {}),
@@ -1313,6 +1325,69 @@ export class TransactionsService {
             message: 'Savings goal deleted',
             updatedGoals,
             updatedOperations,
+            updatedClosedGoals,
+        };
+    }
+
+    async deleteClosedGoal(id: string, req: AuthenticatedRequest) {
+        const userId = this.getUserIdOrThrow(req);
+        const userData = await this.getUserDataOrThrow(userId);
+        const closedGoals = userData.closedGoals || [];
+
+        if (!closedGoals.some((closed) => closed.id === id)) {
+            throw new BadRequestException('Closed goal not found');
+        }
+
+        const updatedClosedGoals = closedGoals.filter(
+            (closed) => closed.id !== id,
+        );
+
+        await this.AllTransactionsInfoModel.updateOne(
+            { userId },
+            { $set: { closedGoals: updatedClosedGoals } },
+        );
+
+        return { message: 'Closed goal removed', updatedClosedGoals };
+    }
+
+    async restoreClosedGoal(id: string, req: AuthenticatedRequest) {
+        const userId = this.getUserIdOrThrow(req);
+        const userData = await this.getUserDataOrThrow(userId);
+        const closedGoals = userData.closedGoals || [];
+        const goals = (userData.savingsGoals || []) as SavingsGoalDto[];
+        const closed = closedGoals.find((item) => item.id === id);
+
+        if (!closed) {
+            throw new BadRequestException('Closed goal not found');
+        }
+
+        const updatedGoals = [
+            ...goals,
+            {
+                ...closed.goal,
+                id: restoredGoalId(
+                    closed.goal,
+                    goals.map((goal) => goal.id),
+                ),
+            },
+        ];
+        const updatedClosedGoals = closedGoals.filter((item) => item.id !== id);
+
+        await this.AllTransactionsInfoModel.updateOne(
+            { userId },
+            {
+                $set: {
+                    savingsGoals: updatedGoals,
+                    closedGoals: updatedClosedGoals,
+                },
+            },
+        );
+
+        return {
+            message: 'Savings goal restored',
+            updatedGoals,
+            updatedOperations: userData.savingsOperations || [],
+            updatedClosedGoals,
         };
     }
 
