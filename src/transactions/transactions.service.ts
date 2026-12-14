@@ -878,15 +878,18 @@ export class TransactionsService {
         if (!currentIncome) {
             throw new BadRequestException('Expected income not found');
         }
-        if (currentIncome.received) {
-            throw new BadRequestException(
-                'Mark the income as not received before editing it',
-            );
-        }
+        const nextIncome = currentIncome.received
+            ? {
+                  ...currentIncome,
+                  title: item.title,
+                  day: item.day,
+                  recurring: item.recurring,
+              }
+            : { ...item, received: false };
 
         const updatedItems = byPayday(
             incomes.map((income) =>
-                income.id === item.id ? { ...item, received: false } : income,
+                income.id === item.id ? nextIncome : income,
             ),
         );
 

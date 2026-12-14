@@ -445,6 +445,51 @@ describe('TransactionsService expected incomes', () => {
         ).rejects.toThrow('Mark the income as not received');
     });
 
+    it('lets a received income change only its schedule and title', async () => {
+        const { service, userData } = createService();
+        userData.expectedIncomes = [
+            {
+                id: 'salary-15',
+                title: 'Salary',
+                amount: 40_000,
+                day: 15,
+                recurring: true,
+                received: true,
+                receivedAmount: 39_500,
+                transactionId: 'tx-1',
+                cardId: 'card-a',
+            },
+        ];
+
+        const result = await service.updateExpectedIncome(
+            {
+                item: {
+                    id: 'salary-15',
+                    title: 'Old salary',
+                    amount: 1,
+                    day: 28,
+                    recurring: false,
+                    cardId: 'card-b',
+                },
+            },
+            request,
+        );
+
+        expect(result.updatedItems).toEqual([
+            {
+                id: 'salary-15',
+                title: 'Old salary',
+                amount: 40_000,
+                day: 28,
+                recurring: false,
+                received: true,
+                receivedAmount: 39_500,
+                transactionId: 'tx-1',
+                cardId: 'card-a',
+            },
+        ]);
+    });
+
     it('clears the list in one write and keeps received incomes', async () => {
         const { service, transactionsModel, userData } = createService();
         const received = {
