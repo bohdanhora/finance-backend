@@ -4,6 +4,7 @@ import { SavingsOperationDto } from '../dtos/savings.dto';
 import { TransactionDto } from '../dtos/transaction.dto';
 import { MonthSnapshot } from './month-rollover';
 import type { CardRecord } from './cards';
+import type { StatisticsPreferences } from '../dtos/connections.dto';
 
 export type MainCurrencyAmounts = {
     cards?: CardRecord[];
@@ -161,4 +162,24 @@ const convertAmounts = (
             };
         },
     ),
+});
+
+const convertLimits = (
+    limits: Record<string, number> = {},
+    rate: number,
+): Record<string, number> =>
+    Object.fromEntries(
+        Object.entries(limits).map(([key, value]) => [
+            key,
+            convertValue(Number(value), rate),
+        ]),
+    );
+
+export const convertStatisticsPreferences = (
+    preferences: StatisticsPreferences,
+    rate: number,
+): StatisticsPreferences => ({
+    ...preferences,
+    categoryLimits: convertLimits(preferences.categoryLimits, rate),
+    dailyLimits: convertLimits(preferences.dailyLimits, rate),
 });

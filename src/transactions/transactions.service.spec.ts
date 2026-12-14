@@ -1483,6 +1483,37 @@ describe('TransactionsService currency changes', () => {
         );
     });
 
+    it('converts category and daily limits with the rest of the account', async () => {
+        const { service, transactionsModel } = createService({
+            statisticsPreferences: {
+                hiddenCategories: ['housing'],
+                hiddenTransactions: [],
+                categoryLimits: { restaurant: 4000 },
+                dailyLimits: { all: 800 },
+            },
+        });
+
+        await service.changeCurrency(
+            {
+                fromCurrency: SavingsCurrency.UAH,
+                toCurrency: SavingsCurrency.USD,
+                conversionRate: 0.025,
+            },
+            request,
+        );
+
+        const [, update] = transactionsModel.updateOne.mock.calls[0] as [
+            unknown,
+            { $set: { statisticsPreferences: unknown } },
+        ];
+        expect(update.$set.statisticsPreferences).toEqual({
+            hiddenCategories: ['housing'],
+            hiddenTransactions: [],
+            categoryLimits: { restaurant: 100 },
+            dailyLimits: { all: 20 },
+        });
+    });
+
     it('initializes a legacy account without changing its amounts', async () => {
         const { service, transactionsModel } = createService({
             currency: undefined,

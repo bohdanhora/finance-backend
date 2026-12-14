@@ -68,6 +68,7 @@ import {
 } from './helpers/closed-goal';
 import {
     convertMainCurrencyAmounts,
+    convertStatisticsPreferences,
     roundCurrency,
 } from './helpers/currency-conversion';
 import {
@@ -279,8 +280,17 @@ export class TransactionsService {
                   conversionRate!,
               )
             : null;
+        const preferences = userData.statisticsPreferences;
         const updateData: Partial<AllTransactionsInfo> = {
             ...(converted || {}),
+            ...(converted && preferences
+                ? {
+                      statisticsPreferences: convertStatisticsPreferences(
+                          preferences,
+                          conversionRate!,
+                      ),
+                  }
+                : {}),
             currency: toCurrency,
         };
         const currencyFilter = storedCurrency
