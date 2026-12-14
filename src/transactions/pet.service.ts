@@ -140,6 +140,8 @@ export class PetService {
             transactions: userData.transactions || [],
             savings: userData.savingsOperations || [],
             bills: userData.essentialsArray || [],
+            dailyLimit:
+                userData.statisticsPreferences?.dailyLimits?.all ?? null,
             achievements: this.achievements(userData, pet),
         });
 

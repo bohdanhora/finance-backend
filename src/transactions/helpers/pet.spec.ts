@@ -104,6 +104,48 @@ describe('collectPetRewards', () => {
         );
     });
 
+    it('pays for a finished day kept within the daily limit', () => {
+        const spend = (value: number, extra: object = {}) => ({
+            date: '2026-11-15T12:00:00.000Z',
+            transactionType: 'expense',
+            value,
+            categorie: 'food',
+            ...extra,
+        });
+        const within = collectPetRewards(
+            createPetState(),
+            activity({
+                dailyLimit: 1000,
+                transactions: [
+                    spend(700),
+                    spend(5000, { essential: true }),
+                    spend(3000, { categorie: 'savings' }),
+                ],
+            }),
+        );
+        const over = collectPetRewards(
+            createPetState(),
+            activity({ dailyLimit: 1000, transactions: [spend(1200)] }),
+        );
+        const unset = collectPetRewards(
+            createPetState(),
+            activity({ transactions: [spend(100)] }),
+        );
+        const empty = collectPetRewards(
+            createPetState(),
+            activity({ dailyLimit: 1000 }),
+        );
+
+        expect(
+            within.granted.find((reward) => reward.kind === 'limit')?.key,
+        ).toBe('limit:2026-11-15');
+        for (const result of [over, unset, empty]) {
+            expect(
+                result.granted.some((reward) => reward.kind === 'limit'),
+            ).toBe(false);
+        }
+    });
+
     it('pays the bills bonus only when every bill is checked', () => {
         const open = collectPetRewards(
             createPetState(),

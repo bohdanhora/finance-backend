@@ -98,7 +98,10 @@ export const REWARDS = {
     log: 5,
     save: 20,
     bills: 30,
+    limit: 10,
 } as const;
+
+const FLEXIBLE_EXCLUDED = ['savings', 'essentials'];
 
 export const STREAK_BONUSES: Record<number, number> = {
     7: 50,
@@ -128,6 +131,7 @@ export type PetRewardKind =
     | 'log'
     | 'save'
     | 'bills'
+    | 'limit'
     | 'streak'
     | 'achievement';
 
@@ -144,9 +148,16 @@ export type PetActivity = {
     day: string;
     offsetMinutes: number;
     streak: { lastVisit: string; current: number } | null;
-    transactions: { date: Date | string; transactionType: string }[];
+    transactions: {
+        date: Date | string;
+        transactionType: string;
+        value?: number;
+        categorie?: string;
+        essential?: boolean;
+    }[];
     savings: { date: string; type: string }[];
     bills: { checked: boolean }[];
+    dailyLimit?: number | null;
     achievements?: { id: string; tier: number }[];
 };
 
@@ -300,6 +311,33 @@ export const collectPetRewards = (
                 key: `save:${target}`,
                 kind: 'save',
                 amount: REWARDS.save,
+            });
+        }
+    }
+
+    const yesterday = days[0];
+    const spentYesterday = activity.transactions.filter(
+        (item) =>
+            item.transactionType === 'expense' &&
+            localDayOf(item.date, offsetMinutes) === yesterday,
+    );
+    if (
+        activity.dailyLimit &&
+        activity.dailyLimit > 0 &&
+        spentYesterday.length
+    ) {
+        const flexible = spentYesterday
+            .filter(
+                (item) =>
+                    !item.essential &&
+                    !FLEXIBLE_EXCLUDED.includes(item.categorie ?? ''),
+            )
+            .reduce((total, item) => total + (Number(item.value) || 0), 0);
+        if (flexible <= activity.dailyLimit) {
+            grant({
+                key: `limit:${yesterday}`,
+                kind: 'limit',
+                amount: REWARDS.limit,
             });
         }
     }
