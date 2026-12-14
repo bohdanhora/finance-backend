@@ -127,6 +127,7 @@ describe('ConnectionsService', () => {
             hiddenCategories: [],
             hiddenTransactions: ['tx-1', 'tx-2'],
             categoryLimits: {},
+            dailyLimits: {},
         });
     });
 
@@ -142,6 +143,7 @@ describe('ConnectionsService', () => {
                     transport: -5,
                     clothing: 'abc' as unknown as number,
                 },
+                dailyLimits: { all: 1500.555, card: 0, '': 100 },
             },
             request,
         );
@@ -150,6 +152,7 @@ describe('ConnectionsService', () => {
             hiddenCategories: ['housing', 'savings'],
             hiddenTransactions: [],
             categoryLimits: { restaurant: 3000.46 },
+            dailyLimits: { all: 1500.56 },
         });
         await expect(service.getConnections(request)).resolves.toEqual({
             assistant: null,

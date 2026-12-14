@@ -48,6 +48,7 @@ export interface StatisticsPreferences {
     hiddenCategories: string[];
     hiddenTransactions: string[];
     categoryLimits: Record<string, number>;
+    dailyLimits: Record<string, number>;
 }
 
 export class StatisticsPreferencesDto {
@@ -66,4 +67,8 @@ export class StatisticsPreferencesDto {
 
     @IsObject()
     categoryLimits: Record<string, number>;
+
+    @IsOptional()
+    @IsObject()
+    dailyLimits?: Record<string, number>;
 }
