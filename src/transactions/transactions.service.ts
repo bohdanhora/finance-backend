@@ -59,7 +59,7 @@ import {
     registerStreakVisit,
     resolveVisitDay,
 } from './helpers/streak';
-import { PetState, normalizePetState } from './helpers/pet';
+import { PetState, convertLimitClaims, normalizePetState } from './helpers/pet';
 import {
     ClosedGoal,
     ClosedGoalStatus,
@@ -281,6 +281,11 @@ export class TransactionsService {
               )
             : null;
         const preferences = userData.statisticsPreferences;
+        const storedPet = userData.pet as
+            | (Partial<PetState> & { toObject?: () => Partial<PetState> })
+            | undefined;
+        const petClaims =
+            storedPet?.toObject?.()?.claimed ?? storedPet?.claimed;
         const updateData: Partial<AllTransactionsInfo> = {
             ...(converted || {}),
             ...(converted && preferences
@@ -293,6 +298,15 @@ export class TransactionsService {
                 : {}),
             currency: toCurrency,
         };
+        const petUpdate =
+            converted && petClaims?.length
+                ? {
+                      'pet.claimed': convertLimitClaims(
+                          petClaims,
+                          conversionRate!,
+                      ),
+                  }
+                : {};
         const currencyFilter = storedCurrency
             ? { currency: storedCurrency }
             : {
@@ -301,7 +315,7 @@ export class TransactionsService {
 
         const updateResult = await this.AllTransactionsInfoModel.updateOne(
             { userId, ...currencyFilter },
-            { $set: updateData },
+            { $set: { ...updateData, ...petUpdate } },
         );
 
         if (updateResult.matchedCount === 0) {

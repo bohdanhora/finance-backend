@@ -174,7 +174,7 @@ describe('TransactionsService essential categories', () => {
             checked: true,
             paidAmount: 100,
         };
-        userData.essentialsArray.push(paid);
+        (userData.essentialsArray as object[]).push(paid);
 
         const result = await createService(userData).clearEssentials(
             { type: EssentialsType.THIS_MONTH },

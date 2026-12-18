@@ -5,6 +5,7 @@ import {
     WELCOME_COINS,
     buyPetItem,
     collectPetRewards,
+    convertLimitClaims,
     createPetState,
     equipPetItem,
     normalizePetState,
@@ -138,12 +139,120 @@ describe('collectPetRewards', () => {
 
         expect(
             within.granted.find((reward) => reward.kind === 'limit')?.key,
-        ).toBe('limit:2026-11-15');
+        ).toBe('limit:2026-11-15:1000');
         for (const result of [over, unset, empty]) {
             expect(
                 result.granted.some((reward) => reward.kind === 'limit'),
             ).toBe(false);
         }
+    });
+
+    describe('daily limit reward after an edit', () => {
+        const spend = (value: number, date: string) => ({
+            date,
+            transactionType: 'expense',
+            value,
+            categorie: 'food',
+        });
+        const rewarded = (claimed: string[], coins = 100) => ({
+            ...createPetState(),
+            coins,
+            earned: 500,
+            claimed: ['welcome', 'visit:2026-11-16', ...claimed],
+        });
+
+        it('takes the coins back when an edit pushes a paid day over its limit', () => {
+            const result = collectPetRewards(
+                rewarded(['limit:2026-11-14:1000']),
+                activity({
+                    dailyLimit: 1000,
+                    transactions: [
+                        spend(700, '2026-11-14T10:00:00.000Z'),
+                        spend(600, '2026-11-14T18:00:00.000Z'),
+                    ],
+                }),
+            );
+
+            expect(result.revoked).toEqual([
+                expect.objectContaining({
+                    kind: 'limit',
+                    amount: 10,
+                    day: '2026-11-14',
+                }),
+            ]);
+            expect(result.state.coins).toBe(90);
+            expect(result.state.earned).toBe(490);
+            expect(result.state.claimed).not.toContain('limit:2026-11-14:1000');
+        });
+
+        it('judges a paid day by the limit it was paid under, not a lowered one', () => {
+            const result = collectPetRewards(
+                rewarded(['limit:2026-11-14:1000']),
+                activity({
+                    dailyLimit: 300,
+                    transactions: [spend(700, '2026-11-14T10:00:00.000Z')],
+                }),
+            );
+
+            expect(result.revoked).toEqual([]);
+            expect(result.state.coins).toBe(100);
+        });
+
+        it('leaves old rewards without a stored limit alone and never goes below zero', () => {
+            const legacy = collectPetRewards(
+                rewarded(['limit:2026-11-14']),
+                activity({
+                    dailyLimit: 100,
+                    transactions: [spend(900, '2026-11-14T10:00:00.000Z')],
+                }),
+            );
+            expect(legacy.revoked).toEqual([]);
+
+            const broke = collectPetRewards(
+                rewarded(['limit:2026-11-14:100'], 4),
+                activity({
+                    dailyLimit: 100,
+                    transactions: [spend(900, '2026-11-14T10:00:00.000Z')],
+                }),
+            );
+            expect(broke.state.coins).toBe(0);
+        });
+
+        it('pays again once the day is back within its limit', () => {
+            const result = collectPetRewards(
+                rewarded([]),
+                activity({
+                    dailyLimit: 1000,
+                    transactions: [spend(400, '2026-11-15T10:00:00.000Z')],
+                }),
+            );
+            expect(
+                result.granted.find((reward) => reward.kind === 'limit')?.key,
+            ).toBe('limit:2026-11-15:1000');
+
+            const again = collectPetRewards(
+                result.state,
+                activity({
+                    dailyLimit: 1000,
+                    transactions: [spend(400, '2026-11-15T10:00:00.000Z')],
+                }),
+            );
+            expect(again.granted).toEqual([]);
+            expect(again.revoked).toEqual([]);
+        });
+
+        it('converts stored limits with the main currency', () => {
+            expect(
+                convertLimitClaims(
+                    ['welcome', 'limit:2026-11-14:1000', 'limit:2026-11-13'],
+                    1 / 41.3,
+                ),
+            ).toEqual([
+                'welcome',
+                'limit:2026-11-14:24.21',
+                'limit:2026-11-13',
+            ]);
+        });
     });
 
     it('pays the bills bonus only when every bill is checked', () => {

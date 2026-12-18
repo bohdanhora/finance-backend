@@ -142,6 +142,7 @@ export type PetReward = {
     days?: number;
     achievement?: string;
     tier?: number;
+    day?: string;
 };
 
 export type PetActivity = {
@@ -251,12 +252,45 @@ const pruneClaimed = (claimed: string[], day: string): string[] => {
     return kept.slice(-KEY_LIMIT);
 };
 
+const LIMIT_CLAIM = /^limit:(\d{4}-\d{2}-\d{2})(?::(\d+(?:\.\d+)?))?$/;
+
+const flexibleSpentOn = (
+    activity: PetActivity,
+    target: string,
+): { spent: number; logged: boolean } => {
+    const expenses = activity.transactions.filter(
+        (item) =>
+            item.transactionType === 'expense' &&
+            localDayOf(item.date, activity.offsetMinutes) === target,
+    );
+    const spent = expenses
+        .filter(
+            (item) =>
+                !item.essential &&
+                !FLEXIBLE_EXCLUDED.includes(item.categorie ?? ''),
+        )
+        .reduce((total, item) => total + (Number(item.value) || 0), 0);
+    return { spent, logged: expenses.length > 0 };
+};
+
+const isOverLimit = (spent: number, limit: number) =>
+    spent > limit * 1.001 + 0.01;
+
+export const convertLimitClaims = (claimed: string[], rate: number): string[] =>
+    claimed.map((key) => {
+        const match = LIMIT_CLAIM.exec(key);
+        if (!match || match[2] === undefined) return key;
+        const limit = Math.round(Number(match[2]) * rate * 100) / 100;
+        return `limit:${match[1]}:${limit}`;
+    });
+
 export const collectPetRewards = (
     stored: PetState,
     activity: PetActivity,
-): { state: PetState; granted: PetReward[] } => {
+): { state: PetState; granted: PetReward[]; revoked: PetReward[] } => {
     const claimed = new Set(stored.claimed);
     const granted: PetReward[] = [];
+    const revoked: PetReward[] = [];
 
     const grant = (reward: PetReward) => {
         if (claimed.has(reward.key) || reward.amount <= 0) return;
@@ -315,27 +349,29 @@ export const collectPetRewards = (
         }
     }
 
+    for (const key of [...claimed]) {
+        const match = LIMIT_CLAIM.exec(key);
+        if (!match || match[2] === undefined) continue;
+        const { spent } = flexibleSpentOn(activity, match[1]);
+        if (!isOverLimit(spent, Number(match[2]))) continue;
+        claimed.delete(key);
+        revoked.push({
+            key,
+            kind: 'limit',
+            amount: REWARDS.limit,
+            day: match[1],
+        });
+    }
+
     const yesterday = days[0];
-    const spentYesterday = activity.transactions.filter(
-        (item) =>
-            item.transactionType === 'expense' &&
-            localDayOf(item.date, offsetMinutes) === yesterday,
+    const limitClaimed = [...claimed].some(
+        (key) => LIMIT_CLAIM.exec(key)?.[1] === yesterday,
     );
-    if (
-        activity.dailyLimit &&
-        activity.dailyLimit > 0 &&
-        spentYesterday.length
-    ) {
-        const flexible = spentYesterday
-            .filter(
-                (item) =>
-                    !item.essential &&
-                    !FLEXIBLE_EXCLUDED.includes(item.categorie ?? ''),
-            )
-            .reduce((total, item) => total + (Number(item.value) || 0), 0);
-        if (flexible <= activity.dailyLimit) {
+    if (activity.dailyLimit && activity.dailyLimit > 0 && !limitClaimed) {
+        const { spent, logged } = flexibleSpentOn(activity, yesterday);
+        if (logged && !isOverLimit(spent, activity.dailyLimit)) {
             grant({
-                key: `limit:${yesterday}`,
+                key: `limit:${yesterday}:${activity.dailyLimit}`,
                 kind: 'limit',
                 amount: REWARDS.limit,
             });
@@ -366,15 +402,17 @@ export const collectPetRewards = (
     }
 
     const total = granted.reduce((sum, reward) => sum + reward.amount, 0);
+    const taken = revoked.reduce((sum, reward) => sum + reward.amount, 0);
 
     return {
         state: {
             ...stored,
-            coins: stored.coins + total,
-            earned: stored.earned + total,
+            coins: Math.max(0, stored.coins + total - taken),
+            earned: Math.max(0, stored.earned + total - taken),
             claimed: pruneClaimed([...claimed], day),
         },
         granted,
+        revoked,
     };
 };
 

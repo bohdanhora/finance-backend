@@ -144,7 +144,7 @@ export class PetService {
         const userData = await this.load(userId);
         const pet = this.readPet(userData);
 
-        const { state, granted } = collectPetRewards(pet, {
+        const { state, granted, revoked } = collectPetRewards(pet, {
             day: resolveVisitDay(day),
             offsetMinutes: offset ?? 0,
             streak: userData.streak
@@ -161,11 +161,11 @@ export class PetService {
             achievements: this.achievements(userData, pet),
         });
 
-        if (granted.length > 0) {
+        if (granted.length > 0 || revoked.length > 0) {
             await this.save(userId, state);
         }
 
-        return this.respond(userData, state, { granted });
+        return this.respond(userData, state, { granted, revoked });
     }
 
     async buy({ itemId }: PetBuyDto, req: AuthenticatedRequest) {
