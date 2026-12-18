@@ -80,11 +80,27 @@ export class PetService {
         return normalizePetState(stored?.toObject?.() ?? stored ?? null);
     }
 
-    private async save(userId: string, pet: PetState) {
-        await this.AllTransactionsInfoModel.updateOne(
-            { userId },
-            { $set: { pet } },
+    private async save(userId: string, pet: PetState, withFreezes = false) {
+        const { freezes, ...rest } = pet;
+        const fields = withFreezes ? { ...rest, freezes } : rest;
+        const { matchedCount } = await this.AllTransactionsInfoModel.updateOne(
+            { userId, pet: { $type: 'object' } },
+            {
+                $set: Object.fromEntries(
+                    Object.entries(fields).map(([key, value]) => [
+                        `pet.${key}`,
+                        value,
+                    ]),
+                ),
+            },
         );
+
+        if (matchedCount === 0) {
+            await this.AllTransactionsInfoModel.updateOne(
+                { userId },
+                { $set: { pet } },
+            );
+        }
     }
 
     private achievements(userData: UserData, pet: PetState) {
@@ -161,7 +177,7 @@ export class PetService {
             throw new BadRequestException(PURCHASE_ERRORS[result.reason]);
         }
 
-        await this.save(userId, result.state);
+        await this.save(userId, result.state, true);
         return this.respond(userData, result.state);
     }
 

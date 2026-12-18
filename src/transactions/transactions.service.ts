@@ -1770,23 +1770,35 @@ export class TransactionsService {
             storedPet?.toObject?.() ?? storedPet ?? null,
         );
 
-        const { streak, changed, reached, frozen } = registerStreakVisit(
+        const visitDay = resolveVisitDay(day);
+        let { streak, changed, reached, frozen } = registerStreakVisit(
             stored,
-            resolveVisitDay(day),
+            visitDay,
             pet.freezes,
         );
 
-        if (changed) {
+        let saved = false;
+        if (frozen) {
+            const { matchedCount } =
+                await this.AllTransactionsInfoModel.updateOne(
+                    { userId, 'pet.freezes': { $gte: frozen } },
+                    { $set: { streak }, $inc: { 'pet.freezes': -frozen } },
+                );
+            if (matchedCount === 0) {
+                ({ streak, changed, reached, frozen } = registerStreakVisit(
+                    stored,
+                    visitDay,
+                    0,
+                ));
+            } else {
+                saved = true;
+            }
+        }
+
+        if (changed && !saved) {
             await this.AllTransactionsInfoModel.updateOne(
                 { userId },
-                {
-                    $set: frozen
-                        ? {
-                              streak,
-                              pet: { ...pet, freezes: pet.freezes - frozen },
-                          }
-                        : { streak },
-                },
+                { $set: { streak } },
             );
         }
 
