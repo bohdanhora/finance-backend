@@ -13,6 +13,7 @@ import { Model, Types } from 'mongoose';
 import { AuthenticatedRequest } from 'src/app.controller';
 import { userWriteQueue } from 'src/guards/user-write-lock';
 import { MonobankImportDto, MonobankLinksDto } from './dtos/monobank-sync.dto';
+import { TransactionDto, TransactionType } from './dtos/transaction.dto';
 import { CalculationService } from './helpers/calculation.service';
 import {
     buildCardsMigration,
@@ -22,7 +23,8 @@ import {
 } from './helpers/cards';
 import {
     CURRENCY_NUMERIC,
-    findRecordedTwin,
+    findRecordedGroup,
+    findUnpaidBills,
     importedTransactionOf,
     isAlreadyImported,
     linkedCardBalance,
@@ -216,6 +218,53 @@ export class MonobankSyncService {
         };
     }
 
+    private billPayments(
+        userData: AllTransactionsInfoDocument,
+        transaction: TransactionDto,
+        statementId: string,
+    ): TransactionDto[] | null {
+        if (transaction.transactionType !== TransactionType.EXPENSE) {
+            return null;
+        }
+        const paidAt = new Date(transaction.date);
+        const now = new Date();
+        if (
+            paidAt.getFullYear() !== now.getFullYear() ||
+            paidAt.getMonth() !== now.getMonth()
+        ) {
+            return null;
+        }
+        const bills = userData.essentialsArray || [];
+        const matched = findUnpaidBills(bills, transaction.value);
+        if (!matched) return null;
+
+        const payments = matched.map((bill, index): TransactionDto => ({
+            ...transaction,
+            id: index === 0 ? transaction.id : `${transaction.id}-${index + 1}`,
+            value: bill.amount,
+            categorie: bill.category || 'essentials',
+            description: bill.title,
+            essential: true,
+            bankId: statementId,
+        }));
+        const paymentOf = new Map(
+            matched.map((bill, index) => [bill.id, payments[index]]),
+        );
+        userData.essentialsArray = bills.map((bill) => {
+            const payment = paymentOf.get(bill.id);
+            return payment
+                ? {
+                      ...bill,
+                      checked: true,
+                      paidAmount: bill.amount,
+                      paidAt: paidAt.toISOString(),
+                      paymentTransactionId: payment.id,
+                  }
+                : bill;
+        });
+        return payments;
+    }
+
     private applyItem(
         userData: AllTransactionsInfoDocument,
         link: MonobankLink,
@@ -241,16 +290,15 @@ export class MonobankSyncService {
                 : card,
         );
 
-        const recorded = findRecordedTwin(
+        const recorded = findRecordedGroup(
             userData.transactions,
             transaction,
             cards[0]?.id,
         );
         if (recorded) {
+            const ids = new Set(recorded.map((stored) => stored.id));
             userData.transactions = userData.transactions.map((stored) =>
-                stored.id === recorded.id
-                    ? { ...stored, bankId: item.id }
-                    : stored,
+                ids.has(stored.id) ? { ...stored, bankId: item.id } : stored,
             );
             userData.cards = bankCards;
             userData.totalAmount = sumCards(bankCards);
@@ -264,7 +312,10 @@ export class MonobankSyncService {
             transaction.value,
             transaction.transactionType,
         );
-        userData.transactions = [transaction, ...userData.transactions].sort(
+        const added = this.billPayments(userData, transaction, item.id) ?? [
+            transaction,
+        ];
+        userData.transactions = [...added, ...userData.transactions].sort(
             (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
         );
         userData.cards = bankCards;

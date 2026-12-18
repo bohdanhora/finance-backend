@@ -391,4 +391,179 @@ describe('Monobank card sync', () => {
             ),
         ).rejects.toThrow('This account is not linked');
     });
+
+    it('treats one bank transfer as two operations written down by hand', async () => {
+        await link();
+        const paidAt = new Date(Date.now() - 60 * 60 * 1000);
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    transactions: [
+                        {
+                            id: 'rent',
+                            transactionType: 'expense',
+                            value: 16000,
+                            date: paidAt.toISOString(),
+                            categorie: 'housing',
+                            description: 'Квартира',
+                            cardId: 'mono',
+                            essential: true,
+                        },
+                        {
+                            id: 'utilities',
+                            transactionType: 'expense',
+                            value: 4760,
+                            date: paidAt.toISOString(),
+                            categorie: 'utilities',
+                            description: 'Коммуналка',
+                            cardId: 'mono',
+                            essential: true,
+                        },
+                    ],
+                },
+            },
+        );
+        const result = await service.importItems(
+            {
+                accountId: 'black-uah',
+                balance: 0,
+                items: [
+                    {
+                        id: 'rent-transfer',
+                        time: Math.floor(paidAt.getTime() / 1000),
+                        description: 'Любов Іванівна Орендар',
+                        mcc: 4829,
+                        amount: -2_076_000,
+                        balance: 0,
+                    },
+                ],
+            },
+            request,
+        );
+
+        expect(result).toEqual({ added: 0, linked: 1 });
+        const stored = (await read()).transactions as unknown as {
+            id: string;
+            bankId?: string;
+        }[];
+        expect(stored.map((item) => [item.id, item.bankId])).toEqual([
+            ['rent', 'rent-transfer'],
+            ['utilities', 'rent-transfer'],
+        ]);
+    });
+
+    it('marks unpaid bills as paid when the bank payment covers them', async () => {
+        await link();
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    essentialsArray: [
+                        {
+                            id: 'b-rent',
+                            title: 'Квартира',
+                            amount: 16000,
+                            checked: false,
+                            category: 'housing',
+                        },
+                        {
+                            id: 'b-utilities',
+                            title: 'Коммуналка',
+                            amount: 4760,
+                            checked: false,
+                            category: 'utilities',
+                        },
+                        {
+                            id: 'b-net',
+                            title: 'Інтернет',
+                            amount: 300,
+                            checked: false,
+                        },
+                    ],
+                },
+            },
+        );
+        const time = Math.floor(Date.now() / 1000) - 60;
+        await service.importItems(
+            {
+                accountId: 'black-uah',
+                balance: 0,
+                items: [
+                    {
+                        id: 'rent-transfer',
+                        time,
+                        description: 'Любов Іванівна Орендар',
+                        mcc: 4829,
+                        amount: -2_076_000,
+                        balance: 0,
+                    },
+                ],
+            },
+            request,
+        );
+
+        const stored = (await model.collection.findOne({
+            userId,
+        })) as unknown as {
+            essentialsArray: {
+                id: string;
+                checked: boolean;
+                paymentTransactionId?: string;
+            }[];
+            transactions: {
+                id: string;
+                value: number;
+                description: string;
+                essential?: boolean;
+                bankId?: string;
+            }[];
+            totalSpend: number;
+        };
+        expect(
+            stored.essentialsArray.map((bill) => [
+                bill.id,
+                bill.checked,
+                bill.paymentTransactionId,
+            ]),
+        ).toEqual([
+            ['b-rent', true, 'mono-rent-transfer'],
+            ['b-utilities', true, 'mono-rent-transfer-2'],
+            ['b-net', false, undefined],
+        ]);
+        expect(
+            stored.transactions
+                .map((item) => [
+                    item.id,
+                    item.value,
+                    item.description,
+                    item.essential,
+                    item.bankId,
+                ])
+                .sort(),
+        ).toEqual([
+            ['mono-rent-transfer', 16000, 'Квартира', true, 'rent-transfer'],
+            ['mono-rent-transfer-2', 4760, 'Коммуналка', true, 'rent-transfer'],
+        ]);
+        expect(stored.totalSpend).toBe(20760);
+
+        const again = await service.importItems(
+            {
+                accountId: 'black-uah',
+                balance: 0,
+                items: [
+                    {
+                        id: 'rent-transfer',
+                        time,
+                        description: 'Любов Іванівна Орендар',
+                        mcc: 4829,
+                        amount: -2_076_000,
+                        balance: 0,
+                    },
+                ],
+            },
+            request,
+        );
+        expect(again).toEqual({ added: 0, linked: 0 });
+    });
 });

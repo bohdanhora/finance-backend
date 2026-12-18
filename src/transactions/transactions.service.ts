@@ -86,6 +86,7 @@ import { freshDeleted, stashDeleted } from './helpers/deleted-transactions';
 
 const SAVINGS_CATEGORY = 'savings';
 const ESSENTIALS_CATEGORY = 'essentials';
+const BANK_PAYMENT_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
 const INCOME_CATEGORY = 'income';
 
 const byPayday = (items: ExpectedIncomeRecord[]) =>
@@ -603,6 +604,58 @@ export class TransactionsService {
                     'Actual payment amount must be greater than zero',
                 );
             }
+            const actualAmount = item.actualAmount;
+            const paidIds = new Set(
+                currentItems
+                    .map((bill) => bill.paymentTransactionId)
+                    .filter(Boolean),
+            );
+            const bankPayment = userData.transactions.find(
+                (transaction) =>
+                    (transaction.source === 'monobank' || transaction.bankId) &&
+                    transaction.transactionType === TransactionType.EXPENSE &&
+                    !transaction.essential &&
+                    !paidIds.has(transaction.id) &&
+                    Math.abs(transaction.value - actualAmount) < 0.005 &&
+                    Date.now() - new Date(transaction.date).getTime() <=
+                        BANK_PAYMENT_WINDOW_MS,
+            );
+
+            if (bankPayment) {
+                userData.transactions = userData.transactions.map(
+                    (transaction) =>
+                        transaction.id === bankPayment.id
+                            ? {
+                                  ...transaction,
+                                  categorie:
+                                      essential.category || ESSENTIALS_CATEGORY,
+                                  description: essential.title,
+                                  essential: true,
+                              }
+                            : transaction,
+                );
+                const updatedItems = currentItems.map((bill, index) =>
+                    index === essentialIndex
+                        ? {
+                              ...bill,
+                              checked: true,
+                              paidAmount: actualAmount,
+                              paidAt: new Date(bankPayment.date).toISOString(),
+                              paymentTransactionId: bankPayment.id,
+                          }
+                        : bill,
+                );
+                userData.set(updateFieldName, updatedItems);
+                await userData.save();
+                return {
+                    message: 'Essential linked to a bank payment',
+                    updatedItems,
+                    updatedTotals: currentTotals,
+                    updatedTransactions: userData.transactions,
+                    updatedCards: cards,
+                };
+            }
+
             const card = findCard(cards, item.cardId);
             ensureCardFunds(card, item.actualAmount);
 
@@ -651,7 +704,19 @@ export class TransactionsService {
                   )
                 : -1;
 
-            if (transactionIndex >= 0) {
+            const linkedToBank =
+                transactionIndex >= 0 &&
+                Boolean(
+                    userData.transactions[transactionIndex].source ||
+                    userData.transactions[transactionIndex].bankId,
+                );
+
+            if (linkedToBank) {
+                const transaction = userData.transactions[transactionIndex];
+                const unlinked = { ...transaction };
+                delete unlinked.essential;
+                userData.transactions[transactionIndex] = unlinked;
+            } else if (transactionIndex >= 0) {
                 const transaction = userData.transactions[transactionIndex];
                 updatedCards = this.moveCardMoney(
                     cards,

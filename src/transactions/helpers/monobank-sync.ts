@@ -137,3 +137,58 @@ export const findRecordedTwin = (
             Math.abs(new Date(item.date).getTime() - time) <= TWIN_WINDOW_MS,
     );
 };
+
+const CENT = 0.005;
+
+export const combinationSumming = <T>(
+    items: T[],
+    valueOf: (item: T) => number,
+    target: number,
+    maxSize = 3,
+): T[] | null => {
+    const pool = items.slice(0, 12);
+    const search = (start: number, picked: T[], sum: number): T[] | null => {
+        if (picked.length >= 2 && Math.abs(sum - target) < CENT) return picked;
+        if (picked.length === maxSize) return null;
+        for (let index = start; index < pool.length; index += 1) {
+            const next = sum + valueOf(pool[index]);
+            if (next - target > CENT) continue;
+            const found = search(index + 1, [...picked, pool[index]], next);
+            if (found) return found;
+        }
+        return null;
+    };
+    return search(0, [], 0);
+};
+
+export const findRecordedGroup = (
+    transactions: StoredTransaction[],
+    imported: TransactionDto,
+    firstCardId?: string,
+): StoredTransaction[] | null => {
+    const single = findRecordedTwin(transactions, imported, firstCardId);
+    if (single) return [single];
+    const time = new Date(imported.date).getTime();
+    const candidates = transactions.filter(
+        (item) =>
+            !item.source &&
+            !item.bankId &&
+            item.transactionType !== TransactionType.TRANSFER &&
+            item.value > 0 &&
+            sameSide(item, imported, firstCardId) &&
+            Math.abs(new Date(item.date).getTime() - time) <= TWIN_WINDOW_MS,
+    );
+    return combinationSumming(candidates, (item) => item.value, imported.value);
+};
+
+export type UnpaidBill = { id: string; amount: number; checked: boolean };
+
+export const findUnpaidBills = <T extends UnpaidBill>(
+    bills: T[],
+    value: number,
+): T[] | null => {
+    const unpaid = bills.filter((bill) => !bill.checked && bill.amount > 0);
+    const single = unpaid.find((bill) => Math.abs(bill.amount - value) < CENT);
+    if (single) return [single];
+    return combinationSumming(unpaid, (bill) => bill.amount, value);
+};

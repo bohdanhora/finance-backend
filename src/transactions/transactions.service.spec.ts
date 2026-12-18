@@ -119,6 +119,116 @@ describe('TransactionsService essential payments', () => {
     });
 });
 
+describe('TransactionsService essential payments from the bank', () => {
+    const request = {
+        userId: '507f1f77bcf86cd799439011',
+    } as AuthenticatedRequest;
+
+    it('ticking a bill links an operation that already came from the bank and unticking keeps it', async () => {
+        const bankDate = new Date(
+            Date.now() - 2 * 60 * 60 * 1000,
+        ).toISOString();
+        const userData: Record<string, any> = {
+            totalAmount: 62.51,
+            totalIncome: 0,
+            totalSpend: 4_760,
+            cards: [
+                {
+                    id: 'white',
+                    name: 'White',
+                    skin: 'default',
+                    balance: 62.51,
+                    createdAt: bankDate,
+                },
+            ],
+            essentialsArray: [
+                {
+                    id: 'utilities',
+                    title: 'Коммуналка',
+                    amount: 4_760,
+                    checked: false,
+                    category: 'utilities',
+                },
+            ],
+            nextMonthEssentialsArray: [],
+            transactions: [
+                {
+                    id: 'mono-op',
+                    transactionType: 'expense',
+                    value: 4_760,
+                    date: bankDate,
+                    categorie: 'other',
+                    description: 'Переказ',
+                    cardId: 'white',
+                    source: 'monobank',
+                },
+            ],
+            set: jest.fn((field: string, value: unknown) => {
+                userData[field] = value;
+            }),
+            save: jest.fn().mockResolvedValue(undefined),
+        };
+        const service = new TransactionsService(
+            {} as never,
+            { findOne: jest.fn().mockResolvedValue(userData) } as never,
+            new CalculationService(),
+        );
+
+        const paid = await service.setCheckedEssentalPayments(
+            {
+                type: EssentialsType.THIS_MONTH,
+                item: {
+                    id: 'utilities',
+                    checked: true,
+                    actualAmount: 4_760,
+                    cardId: 'white',
+                },
+            },
+            request,
+        );
+
+        expect(paid.updatedTotals).toEqual({
+            totalAmount: 62.51,
+            totalIncome: 0,
+            totalSpend: 4_760,
+        });
+        expect(paid.updatedItems[0]).toEqual(
+            expect.objectContaining({
+                checked: true,
+                paymentTransactionId: 'mono-op',
+            }),
+        );
+        expect(paid.updatedTransactions).toHaveLength(1);
+        expect(paid.updatedTransactions[0]).toEqual(
+            expect.objectContaining({
+                id: 'mono-op',
+                essential: true,
+                description: 'Коммуналка',
+                categorie: 'utilities',
+            }),
+        );
+
+        const undone = await service.setCheckedEssentalPayments(
+            {
+                type: EssentialsType.THIS_MONTH,
+                item: { id: 'utilities', checked: false },
+            },
+            request,
+        );
+        expect(undone.updatedTotals).toEqual({
+            totalAmount: 62.51,
+            totalIncome: 0,
+            totalSpend: 4_760,
+        });
+        expect(undone.updatedItems[0].checked).toBe(false);
+        expect(undone.updatedTransactions).toHaveLength(1);
+        expect(undone.updatedTransactions[0].essential).toBeUndefined();
+        expect((userData.cards as { balance: number }[])[0].balance).toBe(
+            62.51,
+        );
+    });
+});
+
 describe('TransactionsService essential categories', () => {
     const request = {
         userId: '507f1f77bcf86cd799439011',
