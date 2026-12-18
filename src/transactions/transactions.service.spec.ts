@@ -1566,6 +1566,7 @@ describe('TransactionsService currency changes', () => {
             {
                 $set: {
                     currency: SavingsCurrency.USD,
+                    monobankLinks: [],
                     cards: [expect.objectContaining({ balance: 25 })],
                     totalAmount: 25,
                     totalIncome: 37.5,
@@ -1648,7 +1649,7 @@ describe('TransactionsService currency changes', () => {
                 userId: request.userId,
                 $or: [{ currency: { $exists: false } }, { currency: null }],
             },
-            { $set: { currency: SavingsCurrency.EUR } },
+            { $set: { currency: SavingsCurrency.EUR, monobankLinks: [] } },
         );
     });
 

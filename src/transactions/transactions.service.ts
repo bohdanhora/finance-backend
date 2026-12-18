@@ -87,6 +87,7 @@ import { freshDeleted, stashDeleted } from './helpers/deleted-transactions';
 const SAVINGS_CATEGORY = 'savings';
 const ESSENTIALS_CATEGORY = 'essentials';
 const BANK_PAYMENT_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
+const BANK_COPY_WINDOW_MS = 36 * 60 * 60 * 1000;
 const INCOME_CATEGORY = 'income';
 
 const byPayday = (items: ExpectedIncomeRecord[]) =>
@@ -160,6 +161,79 @@ export class TransactionsService {
     ): CardRecord[] {
         const incoming = (type === TransactionType.INCOME) !== reverse;
         return changeCardBalance(cards, cardId, incoming ? amount : -amount);
+    }
+
+    private findBankCopy(
+        userData: AllTransactionsInfo,
+        transaction: TransactionDto,
+    ) {
+        if (transaction.categorie === SAVINGS_CATEGORY) return undefined;
+        const linked = (userData.monobankLinks || []).some(
+            (link) => link.cardId === transaction.cardId,
+        );
+        if (!linked) return undefined;
+        const referenced = new Set(
+            [
+                ...(userData.essentialsArray || []).map(
+                    (bill) => bill.paymentTransactionId,
+                ),
+                ...(userData.expectedIncomes || []).map(
+                    (income) => income.transactionId,
+                ),
+            ].filter(Boolean),
+        );
+        const when = new Date(transaction.date ?? Date.now()).getTime();
+        return userData.transactions.find(
+            (item) =>
+                item.source === 'monobank' &&
+                item.id.startsWith('mono-') &&
+                item.cardId === transaction.cardId &&
+                item.transactionType === transaction.transactionType &&
+                !item.essential &&
+                !referenced.has(item.id) &&
+                Math.abs(item.value - transaction.value) < 0.005 &&
+                Math.abs(new Date(item.date).getTime() - when) <=
+                    BANK_COPY_WINDOW_MS,
+        );
+    }
+
+    private bankStatementId(transaction: TransactionDto) {
+        if (transaction.bankId) return transaction.bankId;
+        return transaction.source === 'monobank'
+            ? transaction.id.replace(/^mono-/, '')
+            : undefined;
+    }
+
+    private dismissBankOperation(
+        userData: AllTransactionsInfo,
+        transaction: TransactionDto,
+        restore = false,
+    ) {
+        const statementId = this.bankStatementId(transaction);
+        if (!statementId) return;
+        const rest = (userData.dismissedBankIds || []).filter(
+            (id) => id !== statementId,
+        );
+        userData.dismissedBankIds = restore
+            ? rest
+            : [statementId, ...rest].slice(0, 300);
+    }
+
+    private keepBankBalances(
+        userData: AllTransactionsInfo,
+        transaction: TransactionDto,
+        before: CardRecord[],
+        after: CardRecord[],
+    ): CardRecord[] {
+        if (!transaction.source && !transaction.bankId) return after;
+        const linked = new Set(
+            (userData.monobankLinks || []).map((link) => link.cardId),
+        );
+        return after.map((card) =>
+            linked.has(card.id)
+                ? (before.find((item) => item.id === card.id) ?? card)
+                : card,
+        );
     }
 
     private isEssentialPaymentTransaction(
@@ -299,6 +373,7 @@ export class TransactionsService {
                   }
                 : {}),
             currency: toCurrency,
+            monobankLinks: [],
         };
         const petUpdate =
             converted && petClaims?.length
@@ -390,6 +465,42 @@ export class TransactionsService {
 
         const cards = this.prepareCards(userTransactionsInfo);
         const card = findCard(cards, transaction.cardId);
+
+        const bankCopy = this.findBankCopy(userTransactionsInfo, {
+            ...transaction,
+            cardId: card.id,
+        });
+        if (bankCopy) {
+            const statementId = this.bankStatementId(bankCopy);
+            userTransactionsInfo.transactions =
+                userTransactionsInfo.transactions.map((item) =>
+                    item.id === bankCopy.id
+                        ? {
+                              ...item,
+                              id: transaction.id,
+                              bankId: statementId,
+                              categorie:
+                                  transaction.categorie || item.categorie,
+                              description:
+                                  transaction.description?.trim() ||
+                                  item.description,
+                          }
+                        : item,
+                );
+            await userTransactionsInfo.save();
+            return {
+                message: 'Transaction already came from the bank',
+                updatedTotals: {
+                    totalAmount: userTransactionsInfo.totalAmount,
+                    totalIncome: userTransactionsInfo.totalIncome,
+                    totalSpend: userTransactionsInfo.totalSpend,
+                },
+                updatedCards: cards,
+                updatedItems: userTransactionsInfo.transactions,
+                updatedSavingsOperations:
+                    userTransactionsInfo.savingsOperations || [],
+            };
+        }
 
         if (transaction.transactionType === TransactionType.EXPENSE) {
             ensureCardFunds(card, transaction.value);
@@ -1117,7 +1228,35 @@ export class TransactionsService {
                 receivedAt: receivedAt.toISOString(),
             };
 
-            if (addToBalance) {
+            const linkedIds = new Set(
+                incomes.map((item) => item.transactionId).filter(Boolean),
+            );
+            const bankIncome = addToBalance
+                ? userData.transactions.find(
+                      (transaction) =>
+                          (transaction.source === 'monobank' ||
+                              transaction.bankId) &&
+                          transaction.transactionType ===
+                              TransactionType.INCOME &&
+                          !linkedIds.has(transaction.id) &&
+                          Math.abs(transaction.value - actualAmount) < 0.005 &&
+                          Date.now() - new Date(transaction.date).getTime() <=
+                              BANK_PAYMENT_WINDOW_MS,
+                  )
+                : undefined;
+
+            if (bankIncome) {
+                updatedIncome.transactionId = bankIncome.id;
+                updatedIncome.receivedAt = new Date(
+                    bankIncome.date,
+                ).toISOString();
+                userData.transactions = userData.transactions.map(
+                    (transaction) =>
+                        transaction.id === bankIncome.id
+                            ? { ...transaction, description: income.title }
+                            : transaction,
+                );
+            } else if (addToBalance) {
                 const card = findCard(cards, cardId);
                 const transactionId = uuidv4();
                 userData.transactions.unshift({
@@ -1148,7 +1287,15 @@ export class TransactionsService {
                 updatedIncome.transactionId = transactionId;
             }
         } else {
-            if (income.transactionId) {
+            const linkedTransaction = income.transactionId
+                ? userData.transactions.find(
+                      (transaction) => transaction.id === income.transactionId,
+                  )
+                : undefined;
+            const fromBank = Boolean(
+                linkedTransaction?.source || linkedTransaction?.bankId,
+            );
+            if (income.transactionId && !fromBank) {
                 const transactionIndex = userData.transactions.findIndex(
                     (transaction) => transaction.id === income.transactionId,
                 );
@@ -1963,22 +2110,33 @@ export class TransactionsService {
 
         const cards = this.prepareCards(userTransactionsInfo);
 
+        const bankBacked = Boolean(
+            transactionToDelete.source || transactionToDelete.bankId,
+        );
+
         if (transactionToDelete.transactionType === TransactionType.TRANSFER) {
             const destination = findCard(cards, transactionToDelete.toCardId);
-            ensureCardFunds(
-                destination,
-                transactionToDelete.value,
-                'The money has already left the destination card',
-            );
+            if (!bankBacked) {
+                ensureCardFunds(
+                    destination,
+                    transactionToDelete.value,
+                    'The money has already left the destination card',
+                );
+            }
 
-            const updatedCards = changeCardBalance(
+            const updatedCards = this.keepBankBalances(
+                userTransactionsInfo,
+                transactionToDelete,
+                cards,
                 changeCardBalance(
-                    cards,
-                    destination.id,
-                    -transactionToDelete.value,
+                    changeCardBalance(
+                        cards,
+                        destination.id,
+                        -transactionToDelete.value,
+                    ),
+                    findCard(cards, transactionToDelete.cardId).id,
+                    transactionToDelete.value,
                 ),
-                findCard(cards, transactionToDelete.cardId).id,
-                transactionToDelete.value,
             );
             const updatedTotals = {
                 totalAmount: sumCards(updatedCards),
@@ -1994,6 +2152,10 @@ export class TransactionsService {
                 userTransactionsInfo.deletedTransactions,
                 transactionToDelete,
                 undefined,
+            );
+            this.dismissBankOperation(
+                userTransactionsInfo,
+                transactionToDelete,
             );
             userTransactionsInfo.cards = updatedCards;
             Object.assign(userTransactionsInfo, updatedTotals);
@@ -2012,7 +2174,10 @@ export class TransactionsService {
 
         const card = findCard(cards, transactionToDelete.cardId);
 
-        if (transactionToDelete.transactionType === TransactionType.INCOME) {
+        if (
+            transactionToDelete.transactionType === TransactionType.INCOME &&
+            !bankBacked
+        ) {
             ensureCardFunds(
                 card,
                 transactionToDelete.value,
@@ -2055,12 +2220,17 @@ export class TransactionsService {
                 (t) => t.id !== transactionId,
             );
 
-        const updatedCards = this.moveCardMoney(
+        const updatedCards = this.keepBankBalances(
+            userTransactionsInfo,
+            transactionToDelete,
             cards,
-            card.id,
-            transactionToDelete.value,
-            transactionToDelete.transactionType,
-            true,
+            this.moveCardMoney(
+                cards,
+                card.id,
+                transactionToDelete.value,
+                transactionToDelete.transactionType,
+                true,
+            ),
         );
         const updatedTotals = {
             ...this.calculationService.calculateTotalsAfterDelete(
@@ -2081,6 +2251,7 @@ export class TransactionsService {
             transactionToDelete,
             linkedSavingsOperation,
         );
+        this.dismissBankOperation(userTransactionsInfo, transactionToDelete);
 
         await userTransactionsInfo.save();
 
@@ -2133,13 +2304,22 @@ export class TransactionsService {
             totalSpend: number;
         };
 
+        const restoredFromBank = Boolean(
+            transaction.source || transaction.bankId,
+        );
+
         if (transaction.transactionType === TransactionType.TRANSFER) {
             const destination = findCard(cards, transaction.toCardId);
-            ensureCardFunds(card, transaction.value);
-            updatedCards = changeCardBalance(
-                changeCardBalance(cards, card.id, -transaction.value),
-                destination.id,
-                transaction.value,
+            if (!restoredFromBank) ensureCardFunds(card, transaction.value);
+            updatedCards = this.keepBankBalances(
+                userTransactionsInfo,
+                transaction,
+                cards,
+                changeCardBalance(
+                    changeCardBalance(cards, card.id, -transaction.value),
+                    destination.id,
+                    transaction.value,
+                ),
             );
             updatedTotals = {
                 totalAmount: sumCards(updatedCards),
@@ -2147,14 +2327,22 @@ export class TransactionsService {
                 totalSpend: userTransactionsInfo.totalSpend,
             };
         } else {
-            if (transaction.transactionType === TransactionType.EXPENSE) {
+            if (
+                transaction.transactionType === TransactionType.EXPENSE &&
+                !restoredFromBank
+            ) {
                 ensureCardFunds(card, transaction.value);
             }
-            updatedCards = this.moveCardMoney(
+            updatedCards = this.keepBankBalances(
+                userTransactionsInfo,
+                transaction,
                 cards,
-                card.id,
-                transaction.value,
-                transaction.transactionType,
+                this.moveCardMoney(
+                    cards,
+                    card.id,
+                    transaction.value,
+                    transaction.transactionType,
+                ),
             );
             updatedTotals = {
                 ...this.calculationService.calculateAllTotals(
@@ -2195,6 +2383,7 @@ export class TransactionsService {
         userTransactionsInfo.transactions.unshift(transaction);
         userTransactionsInfo.cards = updatedCards;
         userTransactionsInfo.deletedTransactions = rest;
+        this.dismissBankOperation(userTransactionsInfo, transaction, true);
         Object.assign(userTransactionsInfo, updatedTotals);
         await userTransactionsInfo.save();
 
@@ -2304,8 +2493,18 @@ export class TransactionsService {
             projected.get(newCard.id)! + signed(value, transactionType),
         );
 
+        const linkedCardIds = new Set(
+            (userTransactionsInfo.monobankLinks || []).map(
+                (link) => link.cardId,
+            ),
+        );
+        const fromBank = Boolean(
+            oldTransaction.source || oldTransaction.bankId,
+        );
+
         if (
             cards.some((card) => {
+                if (fromBank && linkedCardIds.has(card.id)) return false;
                 const balance = roundCurrency(projected.get(card.id)!);
                 return (
                     balance < roundCurrency(card.balance) &&
@@ -2387,11 +2586,16 @@ export class TransactionsService {
         userTransactionsInfo.transactions[transactionIndex] =
             updatedTransaction;
 
-        const updatedCards = this.moveCardMoney(
-            revertedCards,
-            newCard.id,
-            value,
-            transactionType,
+        const updatedCards = this.keepBankBalances(
+            userTransactionsInfo,
+            oldTransaction,
+            cards,
+            this.moveCardMoney(
+                revertedCards,
+                newCard.id,
+                value,
+                transactionType,
+            ),
         );
         const updatedTotals = {
             ...this.calculationService.calculateAllTotals(

@@ -7,6 +7,8 @@ import { CalculationService } from './helpers/calculation.service';
 import { deriveEncryptionKey, encryptSecret } from './helpers/secret-cipher';
 import { toDayKey } from './helpers/streak';
 import { MonobankSyncService } from './monobank-sync.service';
+import { TransactionsService } from './transactions.service';
+import { CardsService } from './cards.service';
 import {
     AllTransactionsInfo,
     AllTransactionsInfoSchema,
@@ -565,5 +567,371 @@ describe('Monobank card sync', () => {
             request,
         );
         expect(again).toEqual({ added: 0, linked: 0 });
+    });
+
+    it('joins both halves of a move between two linked cards into one transfer', async () => {
+        await service.setLinks(
+            {
+                links: [
+                    {
+                        accountId: 'black-uah',
+                        cardId: 'mono',
+                        currencyCode: 980,
+                        balance: 100_000,
+                        creditLimit: 0,
+                    },
+                    {
+                        accountId: 'white-uah',
+                        cardId: 'cash',
+                        currencyCode: 980,
+                        balance: 50_000,
+                        creditLimit: 0,
+                    },
+                ],
+            },
+            request,
+        );
+        const secret = (await read()).monobankWebhook!.secret;
+        const half = (
+            account: string,
+            id: string,
+            amount: number,
+            balance: number,
+        ) => ({
+            type: 'StatementItem',
+            data: {
+                account,
+                statementItem: {
+                    id,
+                    time: Math.floor(Date.now() / 1000) - 30,
+                    description: 'Переказ між своїми картками',
+                    mcc: 4829,
+                    amount,
+                    balance,
+                },
+            },
+        });
+
+        await service.handleWebhook(
+            secret,
+            half('black-uah', 'out', -500, 99_500),
+        );
+        await service.handleWebhook(
+            secret,
+            half('white-uah', 'in', 500, 50_500),
+        );
+        await service.handleWebhook(
+            secret,
+            half('white-uah', 'in', 500, 50_500),
+        );
+        await service.handleWebhook(
+            secret,
+            half('black-uah', 'out', -500, 99_500),
+        );
+
+        const stored = await read();
+        expect(stored.transactions).toHaveLength(1);
+        expect(stored.transactions[0]).toEqual(
+            expect.objectContaining({
+                id: 'mono-in',
+                transactionType: 'transfer',
+                value: 5,
+                cardId: 'mono',
+            }),
+        );
+        expect(
+            (stored.transactions[0] as unknown as { toCardId: string })
+                .toCardId,
+        ).toBe('cash');
+        expect(stored.totalSpend).toBe(0);
+        expect(stored.totalIncome).toBe(0);
+        expect(stored.cards.map((card) => card.balance)).toEqual([995, 505]);
+        expect(stored.totalAmount).toBe(1500);
+    });
+
+    it('a move between own cards that matched a bill gives the bill back', async () => {
+        await service.setLinks(
+            {
+                links: [
+                    {
+                        accountId: 'black-uah',
+                        cardId: 'mono',
+                        currencyCode: 980,
+                        balance: 100_000,
+                        creditLimit: 0,
+                    },
+                    {
+                        accountId: 'white-uah',
+                        cardId: 'cash',
+                        currencyCode: 980,
+                        balance: 50_000,
+                        creditLimit: 0,
+                    },
+                ],
+            },
+            request,
+        );
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    essentialsArray: [
+                        {
+                            id: 'net',
+                            title: 'Інтернет',
+                            amount: 300,
+                            checked: false,
+                        },
+                    ],
+                },
+            },
+        );
+        const secret = (await read()).monobankWebhook!.secret;
+        const half = (
+            account: string,
+            id: string,
+            amount: number,
+            balance: number,
+        ) => ({
+            type: 'StatementItem',
+            data: {
+                account,
+                statementItem: {
+                    id,
+                    time: Math.floor(Date.now() / 1000) - 30,
+                    description: 'Переказ',
+                    mcc: 4829,
+                    amount,
+                    balance,
+                },
+            },
+        });
+
+        await service.handleWebhook(
+            secret,
+            half('black-uah', 'out', -30_000, 70_000),
+        );
+        expect(
+            (
+                (await model.collection.findOne({ userId })) as unknown as {
+                    essentialsArray: { checked: boolean }[];
+                }
+            ).essentialsArray[0].checked,
+        ).toBe(true);
+        await service.handleWebhook(
+            secret,
+            half('white-uah', 'in', 30_000, 80_000),
+        );
+
+        const stored = (await model.collection.findOne({
+            userId,
+        })) as unknown as {
+            essentialsArray: {
+                checked: boolean;
+                paymentTransactionId?: string;
+            }[];
+            transactions: { transactionType: string; value: number }[];
+            totalSpend: number;
+            totalIncome: number;
+        };
+        expect(stored.essentialsArray[0]).toEqual({
+            id: 'net',
+            title: 'Інтернет',
+            amount: 300,
+            checked: false,
+        });
+        expect(
+            stored.transactions.map((item) => [
+                item.transactionType,
+                item.value,
+            ]),
+        ).toEqual([['transfer', 300]]);
+        expect(stored.totalSpend).toBe(0);
+        expect(stored.totalIncome).toBe(0);
+    });
+
+    it('salary from the bank marks the matching expected income as received', async () => {
+        await link();
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    expectedIncomes: [
+                        {
+                            id: 'salary',
+                            title: 'Зарплата',
+                            amount: 25000,
+                            day: 30,
+                            recurring: true,
+                            received: false,
+                        },
+                    ],
+                },
+            },
+        );
+        await service.importItems(
+            {
+                accountId: 'black-uah',
+                balance: 2_600_000,
+                items: [
+                    {
+                        id: 'pay',
+                        time: Math.floor(Date.now() / 1000) - 60,
+                        description: 'ТОВ Роботодавець',
+                        mcc: 4829,
+                        amount: 2_500_000,
+                        balance: 2_600_000,
+                    },
+                ],
+            },
+            request,
+        );
+        const stored = (await model.collection.findOne({
+            userId,
+        })) as unknown as {
+            expectedIncomes: { received: boolean; transactionId?: string }[];
+            transactions: { id: string; description: string }[];
+            totalIncome: number;
+        };
+        expect(stored.expectedIncomes[0]).toEqual(
+            expect.objectContaining({
+                received: true,
+                transactionId: 'mono-pay',
+            }),
+        );
+        expect(stored.transactions[0]).toEqual(
+            expect.objectContaining({
+                id: 'mono-pay',
+                description: 'Зарплата',
+            }),
+        );
+        expect(stored.totalIncome).toBe(25000);
+    });
+
+    it('deleting, restoring and editing a bank operation keeps the linked card at the bank balance', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+        await service.handleWebhook(secret, event('op1', -45_50, 1_189_06));
+        const transactions = new TransactionsService(
+            {} as never,
+            model as never,
+            new CalculationService(),
+        );
+        const balance = async () =>
+            (await read()).cards.find((card) => card.id === 'mono')?.balance;
+
+        await transactions.updateTransaction(
+            {
+                transactionId: 'mono-op1',
+                transactionType: 'expense',
+                value: 40,
+                categorie: 'groceries',
+                description: 'Сільпо',
+                date: new Date('2026-12-18T09:51:00.000Z'),
+                cardId: 'mono',
+            } as never,
+            request,
+        );
+        expect(await balance()).toBe(1189.06);
+        expect((await read()).totalSpend).toBe(40);
+
+        await transactions.deleteTransaction(
+            { transactionId: 'mono-op1' },
+            request,
+        );
+        expect(await balance()).toBe(1189.06);
+        expect((await read()).totalSpend).toBe(0);
+        expect((await service.getLinks(request)).dismissed).toEqual(['op1']);
+
+        await transactions.restoreTransaction(
+            { transactionId: 'mono-op1' },
+            request,
+        );
+        expect(await balance()).toBe(1189.06);
+        expect((await read()).transactions.map((item) => item.id)).toEqual([
+            'mono-op1',
+        ]);
+        expect((await service.getLinks(request)).dismissed).toEqual([]);
+    });
+
+    it('a transfer recorded by hand takes over the expense the bank already wrote', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+        await service.handleWebhook(
+            secret,
+            event('cash', -500_00, 734_56, 6011),
+        );
+        const cardsService = new CardsService(model as never);
+        const before = await read();
+        const cash = before.cards.find((card) => card.id !== 'mono')!;
+
+        const result = await cardsService.transfer(
+            {
+                fromCardId: 'mono',
+                toCardId: cash.id,
+                amount: 500,
+                date: '2026-12-18T10:00:00.000Z',
+            },
+            request,
+        );
+
+        const stored = await read();
+        expect(stored.transactions).toEqual([
+            expect.objectContaining({
+                id: 'mono-cash',
+                transactionType: 'transfer',
+                cardId: 'mono',
+                toCardId: cash.id,
+            }),
+        ]);
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            734.56,
+        );
+        expect(stored.cards.find((card) => card.id === cash.id)?.balance).toBe(
+            cash.balance + 500,
+        );
+        expect(stored.totalSpend).toBe(0);
+        expect((result as { updatedTotals?: unknown }).updatedTotals).toEqual({
+            totalSpend: 0,
+            totalIncome: 0,
+        });
+    });
+
+    it('an expense typed by hand after the bank sent it is merged, not counted twice', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+        await service.handleWebhook(secret, event('op1', -45_50, 1_189_06));
+        const transactions = new TransactionsService(
+            {} as never,
+            model as never,
+            new CalculationService(),
+        );
+
+        await transactions.newTransaction(
+            {
+                id: 'typed',
+                transactionType: 'expense',
+                value: 45.5,
+                categorie: 'restaurant',
+                description: 'обід',
+                date: new Date('2026-12-18T10:30:00.000Z'),
+                cardId: 'mono',
+            } as never,
+            request,
+        );
+
+        const stored = await read();
+        expect(stored.transactions).toEqual([
+            expect.objectContaining({
+                id: 'typed',
+                bankId: 'op1',
+                categorie: 'restaurant',
+                description: 'обід',
+            }),
+        ]);
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            1189.06,
+        );
+        expect(stored.totalSpend).toBe(45.5);
     });
 });

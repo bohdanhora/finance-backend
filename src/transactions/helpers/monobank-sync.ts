@@ -192,3 +192,36 @@ export const findUnpaidBills = <T extends UnpaidBill>(
     if (single) return [single];
     return combinationSumming(unpaid, (bill) => bill.amount, value);
 };
+
+const TRANSFER_WINDOW_MS = 15 * 60 * 1000;
+
+export const findTransferHalf = <T extends StoredTransaction>(
+    transactions: T[],
+    imported: TransactionDto,
+    linkedCardIds: string[],
+): T[] | null => {
+    const time = new Date(imported.date).getTime();
+    const opposite =
+        imported.transactionType === TransactionType.EXPENSE
+            ? TransactionType.INCOME
+            : TransactionType.EXPENSE;
+    const halves = new Map<string, T[]>();
+    for (const item of transactions) {
+        if (
+            item.source !== 'monobank' ||
+            item.transactionType !== opposite ||
+            item.cardId === imported.cardId ||
+            !linkedCardIds.includes(item.cardId ?? '') ||
+            Math.abs(new Date(item.date).getTime() - time) > TRANSFER_WINDOW_MS
+        ) {
+            continue;
+        }
+        const statementId = item.bankId ?? item.id.replace(/^mono-/, '');
+        halves.set(statementId, [...(halves.get(statementId) ?? []), item]);
+    }
+    for (const group of halves.values()) {
+        const total = group.reduce((sum, item) => sum + item.value, 0);
+        if (Math.abs(total - imported.value) < CENT) return group;
+    }
+    return null;
+};

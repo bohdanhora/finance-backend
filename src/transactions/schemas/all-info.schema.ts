@@ -76,6 +76,8 @@ export class AllTransactionsInfo {
     pushSubscriptions?: PushSubscriptionRecord[];
     @Prop({ type: [Object], default: [] })
     monobankLinks?: MonobankLink[];
+    @Prop({ type: [String], default: [] })
+    dismissedBankIds?: string[];
     @Prop({ type: Object, select: false })
     monobankWebhook?: { secret: string; url: string; registeredAt: string };
     @Prop({ type: StreakSchema })

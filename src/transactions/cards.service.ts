@@ -37,6 +37,8 @@ type PlainDocument<T> = T & { toObject?: () => T };
 const toPlain = <T>(item: T): T =>
     (item as PlainDocument<T>).toObject?.() ?? item;
 
+const BANK_HALF_WINDOW_MS = 36 * 60 * 60 * 1000;
+
 @Injectable()
 export class CardsService {
     constructor(
@@ -65,7 +67,49 @@ export class CardsService {
             []
         ).map((transaction) => toPlain(transaction));
 
-        return { userId: req.userId, cards, transactions };
+        const linkedCardIds = new Set(
+            (userData.monobankLinks || []).map((link) => link.cardId),
+        );
+        const referencedIds = new Set(
+            [
+                ...(userData.essentialsArray || []).map(
+                    (bill) => bill.paymentTransactionId,
+                ),
+                ...(userData.expectedIncomes || []).map(
+                    (income) => income.transactionId,
+                ),
+            ].filter(Boolean),
+        );
+
+        return {
+            userId: req.userId,
+            cards,
+            transactions,
+            linkedCardIds,
+            referencedIds,
+        };
+    }
+
+    private findBankHalf(
+        transactions: TransactionDto[],
+        referencedIds: Set<string | undefined>,
+        cardId: string,
+        type: TransactionType,
+        amount: number,
+        date: Date,
+    ) {
+        return transactions.find(
+            (transaction) =>
+                (transaction.source === 'monobank' || transaction.bankId) &&
+                transaction.transactionType === type &&
+                transaction.cardId === cardId &&
+                !transaction.essential &&
+                !referencedIds.has(transaction.id) &&
+                Math.abs(transaction.value - amount) < 0.005 &&
+                Math.abs(
+                    new Date(transaction.date).getTime() - date.getTime(),
+                ) <= BANK_HALF_WINDOW_MS,
+        );
     }
 
     private async save(
@@ -215,6 +259,11 @@ export class CardsService {
                     transaction.cardId !== transaction.toCardId,
             );
 
+        await this.AllTransactionsInfoModel.updateOne(
+            { userId },
+            { $pull: { monobankLinks: { cardId: card.id } } },
+        );
+
         return {
             message: 'Card deleted',
             ...(await this.save(userId, updatedCards, updatedTransactions)),
@@ -225,12 +274,77 @@ export class CardsService {
         { fromCardId, toCardId, amount, date, description }: CardTransferDto,
         req: AuthenticatedRequest,
     ) {
-        const { userId, cards, transactions } = await this.load(req);
+        const { userId, cards, transactions, linkedCardIds, referencedIds } =
+            await this.load(req);
         const source = findCard(cards, fromCardId);
         const destination = findCard(cards, toCardId);
 
         if (source.id === destination.id) {
             throw new BadRequestException('Choose two different cards');
+        }
+
+        const when = date ? new Date(date) : new Date();
+        const bankExpense = linkedCardIds.has(source.id)
+            ? this.findBankHalf(
+                  transactions,
+                  referencedIds,
+                  source.id,
+                  TransactionType.EXPENSE,
+                  amount,
+                  when,
+              )
+            : undefined;
+        const bankIncome =
+            !bankExpense && linkedCardIds.has(destination.id)
+                ? this.findBankHalf(
+                      transactions,
+                      referencedIds,
+                      destination.id,
+                      TransactionType.INCOME,
+                      amount,
+                      when,
+                  )
+                : undefined;
+        const bankHalf = bankExpense ?? bankIncome;
+
+        if (bankHalf) {
+            if (bankIncome) ensureCardFunds(source, amount);
+            const joined: TransactionDto = {
+                ...bankHalf,
+                transactionType: TransactionType.TRANSFER,
+                categorie: TRANSFER_CATEGORY,
+                description: description?.trim() || '',
+                cardId: source.id,
+                toCardId: destination.id,
+            };
+            const updatedCards = bankExpense
+                ? changeCardBalance(cards, destination.id, amount)
+                : changeCardBalance(cards, source.id, -amount);
+
+            const totals = await this.AllTransactionsInfoModel.findOneAndUpdate(
+                { userId },
+                {
+                    $inc: bankExpense
+                        ? { totalSpend: -bankHalf.value }
+                        : { totalIncome: -bankHalf.value },
+                },
+                { new: true, projection: { totalSpend: 1, totalIncome: 1 } },
+            );
+
+            return {
+                message: 'Transfer saved',
+                ...(await this.save(
+                    userId,
+                    updatedCards,
+                    transactions.map((transaction) =>
+                        transaction.id === bankHalf.id ? joined : transaction,
+                    ),
+                )),
+                updatedTotals: {
+                    totalSpend: totals?.totalSpend ?? 0,
+                    totalIncome: totals?.totalIncome ?? 0,
+                },
+            };
         }
 
         ensureCardFunds(source, amount);
@@ -239,7 +353,7 @@ export class CardsService {
             id: uuidv4(),
             transactionType: TransactionType.TRANSFER,
             value: amount,
-            date: date ? new Date(date) : new Date(),
+            date: when,
             categorie: TRANSFER_CATEGORY,
             description: description?.trim() || '',
             cardId: source.id,

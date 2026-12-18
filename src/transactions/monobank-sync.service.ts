@@ -24,6 +24,7 @@ import {
 import {
     CURRENCY_NUMERIC,
     findRecordedGroup,
+    findTransferHalf,
     findUnpaidBills,
     importedTransactionOf,
     isAlreadyImported,
@@ -100,8 +101,9 @@ export class MonobankSyncService {
     async getLinks(req: AuthenticatedRequest) {
         const userData = await this.model
             .findOne({ userId: this.userIdOf(req) })
-            .select('+monobankWebhook monobankLinks');
+            .select('+monobankWebhook monobankLinks dismissedBankIds');
         return {
+            dismissed: userData?.dismissedBankIds || [],
             links: (userData?.monobankLinks || []).map(
                 ({ accountId, cardId }) => ({
                     accountId,
@@ -218,6 +220,43 @@ export class MonobankSyncService {
         };
     }
 
+    private expectedIncomeFor(
+        userData: AllTransactionsInfoDocument,
+        transaction: TransactionDto,
+    ): TransactionDto {
+        if (transaction.transactionType !== TransactionType.INCOME) {
+            return transaction;
+        }
+        const receivedAt = new Date(transaction.date);
+        const now = new Date();
+        if (
+            receivedAt.getFullYear() !== now.getFullYear() ||
+            receivedAt.getMonth() !== now.getMonth()
+        ) {
+            return transaction;
+        }
+        const incomes = userData.expectedIncomes || [];
+        const expected = incomes.find(
+            (income) =>
+                !income.received &&
+                Math.abs(income.amount - transaction.value) < 0.005,
+        );
+        if (!expected) return transaction;
+
+        userData.expectedIncomes = incomes.map((income) =>
+            income.id === expected.id
+                ? {
+                      ...income,
+                      received: true,
+                      receivedAmount: transaction.value,
+                      receivedAt: receivedAt.toISOString(),
+                      transactionId: transaction.id,
+                  }
+                : income,
+        );
+        return { ...transaction, description: expected.title };
+    }
+
     private billPayments(
         userData: AllTransactionsInfoDocument,
         transaction: TransactionDto,
@@ -305,6 +344,81 @@ export class MonobankSyncService {
             return 'linked';
         }
 
+        const counterpart = findTransferHalf(
+            userData.transactions,
+            transaction,
+            (userData.monobankLinks || []).map((linked) => linked.cardId),
+        );
+        if (counterpart) {
+            const halfIds = new Set(counterpart.map((half) => half.id));
+            const first = counterpart[0];
+            const reversed = this.calculation.calculateTotalsAfterDelete(
+                userData.totalAmount,
+                userData.totalIncome,
+                userData.totalSpend,
+                transaction.value,
+                first.transactionType,
+            );
+            userData.expectedIncomes = (userData.expectedIncomes || []).map(
+                (income) => {
+                    if (
+                        !income.transactionId ||
+                        !halfIds.has(income.transactionId)
+                    ) {
+                        return income;
+                    }
+                    const waiting = { ...income, received: false };
+                    delete waiting.receivedAmount;
+                    delete waiting.receivedAt;
+                    delete waiting.transactionId;
+                    return waiting;
+                },
+            );
+            userData.essentialsArray = (userData.essentialsArray || []).map(
+                (bill) => {
+                    if (
+                        !bill.paymentTransactionId ||
+                        !halfIds.has(bill.paymentTransactionId)
+                    ) {
+                        return bill;
+                    }
+                    const unpaid = { ...bill, checked: false };
+                    delete unpaid.paidAmount;
+                    delete unpaid.paidAt;
+                    delete unpaid.paymentTransactionId;
+                    return unpaid;
+                },
+            );
+            const outgoing =
+                transaction.transactionType === TransactionType.EXPENSE;
+            const transfer: TransactionDto = {
+                id: transaction.id,
+                transactionType: TransactionType.TRANSFER,
+                value: transaction.value,
+                date: outgoing ? transaction.date : first.date,
+                categorie: 'transfer',
+                description: '',
+                cardId: outgoing ? transaction.cardId : first.cardId,
+                toCardId: outgoing ? first.cardId : transaction.cardId,
+                source: 'monobank',
+                bankId: first.bankId ?? first.id.replace(/^mono-/, ''),
+            };
+            userData.transactions = [
+                transfer,
+                ...userData.transactions.filter(
+                    (stored) => !halfIds.has(stored.id),
+                ),
+            ].sort(
+                (a, b) =>
+                    new Date(b.date).getTime() - new Date(a.date).getTime(),
+            );
+            userData.cards = bankCards;
+            Object.assign(userData, reversed, {
+                totalAmount: sumCards(bankCards),
+            });
+            return 'added';
+        }
+
         const totals = this.calculation.calculateAllTotals(
             userData.totalAmount,
             userData.totalIncome,
@@ -313,7 +427,7 @@ export class MonobankSyncService {
             transaction.transactionType,
         );
         const added = this.billPayments(userData, transaction, item.id) ?? [
-            transaction,
+            this.expectedIncomeFor(userData, transaction),
         ];
         userData.transactions = [...added, ...userData.transactions].sort(
             (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
