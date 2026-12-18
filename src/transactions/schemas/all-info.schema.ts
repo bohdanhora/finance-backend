@@ -20,6 +20,15 @@ import { EncryptedSecret } from '../helpers/secret-cipher';
 import { CardRecord } from '../helpers/cards';
 import { PetState } from '../helpers/pet';
 import { ClosedGoal } from '../helpers/closed-goal';
+import { DeletedTransaction } from '../helpers/deleted-transactions';
+import { MonobankLink } from '../helpers/monobank-sync';
+import { NotificationSettings } from 'src/notifications/reminders';
+
+export type PushSubscriptionRecord = {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    createdAt: string;
+};
 
 @Schema()
 export class AllTransactionsInfo {
@@ -59,6 +68,16 @@ export class AllTransactionsInfo {
     savingsOperations: SavingsOperation[];
     @Prop({ type: [Object], default: [] })
     closedGoals: ClosedGoal[];
+    @Prop({ type: [Object], default: [] })
+    deletedTransactions: DeletedTransaction[];
+    @Prop({ type: Object })
+    notificationSettings?: NotificationSettings;
+    @Prop({ type: [Object], default: [], select: false })
+    pushSubscriptions?: PushSubscriptionRecord[];
+    @Prop({ type: [Object], default: [] })
+    monobankLinks?: MonobankLink[];
+    @Prop({ type: Object, select: false })
+    monobankWebhook?: { secret: string; url: string; registeredAt: string };
     @Prop({ type: StreakSchema })
     streak?: Streak;
     @Prop({ type: Object })

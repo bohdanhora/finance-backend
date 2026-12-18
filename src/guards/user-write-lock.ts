@@ -35,7 +35,7 @@ export class UserWriteQueue {
     }
 }
 
-const queue = new UserWriteQueue();
+export const userWriteQueue = new UserWriteQueue();
 
 @Injectable()
 export class UserWriteLockInterceptor implements NestInterceptor {
@@ -57,6 +57,8 @@ export class UserWriteLockInterceptor implements NestInterceptor {
         if (!locks || !request.userId) return next.handle();
 
         const userId = request.userId;
-        return from(queue.run(userId, () => lastValueFrom(next.handle())));
+        return from(
+            userWriteQueue.run(userId, () => lastValueFrom(next.handle())),
+        );
     }
 }

@@ -142,7 +142,10 @@ export class ConnectionsService {
 
         await this.AllTransactionsInfoModel.updateOne(
             { userId },
-            { $unset: { monobankToken: '' } },
+            {
+                $unset: { monobankToken: '', monobankWebhook: '' },
+                $set: { monobankLinks: [] },
+            },
         );
 
         return {

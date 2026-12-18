@@ -296,6 +296,14 @@ export class TransactionsController {
         return this.transactionsService.deleteTransaction(transactionId, req);
     }
 
+    @Post('restore-transaction')
+    async restoreTransaction(
+        @Body() data: DeleteTransaction,
+        @Req() req: AuthenticatedRequest,
+    ) {
+        return this.transactionsService.restoreTransaction(data, req);
+    }
+
     @Put('update-transaction')
     async updateTransaction(
         @Body() updateTransactionData: UpdateTransactionDto,

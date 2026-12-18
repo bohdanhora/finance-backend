@@ -1,5 +1,10 @@
 export default () => ({
     app: {
+        backendUrl:
+            process.env.BACKEND_PUBLIC_URL ||
+            (process.env.RAILWAY_PUBLIC_DOMAIN
+                ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}`
+                : ''),
         frontendUrl:
             process.env.FRONTEND_URL || 'https://finance-front-zeta.vercel.app',
     },
@@ -13,6 +18,14 @@ export default () => ({
     },
     connections: {
         secret: process.env.CONNECTIONS_SECRET || process.env.JWT_SECRET,
+    },
+    push: {
+        publicKey: process.env.VAPID_PUBLIC_KEY ?? '',
+        privateKey: process.env.VAPID_PRIVATE_KEY ?? '',
+        subject:
+            [process.env.VAPID_SUBJECT, process.env.FRONTEND_URL].find(
+                (value) => value && /^(https:|mailto:)/.test(value),
+            ) ?? 'https://finance-front-zeta.vercel.app',
     },
     admin: {
         apiKey: process.env.ADMIN_API_KEY ?? '',

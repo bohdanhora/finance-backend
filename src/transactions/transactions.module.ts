@@ -15,6 +15,13 @@ import { CardsController } from './cards.controller';
 import { CardsService } from './cards.service';
 import { PetController } from './pet.controller';
 import { PetService } from './pet.service';
+import { NotificationsController } from 'src/notifications/notifications.controller';
+import {
+    MonobankLinksController,
+    MonobankWebhookController,
+} from './monobank-sync.controller';
+import { MonobankSyncService } from './monobank-sync.service';
+import { NotificationsService } from 'src/notifications/notifications.service';
 
 @Module({
     imports: [
@@ -33,6 +40,9 @@ import { PetService } from './pet.service';
         ConnectionsController,
         CardsController,
         PetController,
+        NotificationsController,
+        MonobankLinksController,
+        MonobankWebhookController,
         TransactionsController,
     ],
     providers: [
@@ -40,6 +50,8 @@ import { PetService } from './pet.service';
         ConnectionsService,
         CardsService,
         PetService,
+        NotificationsService,
+        MonobankSyncService,
         CalculationService,
         ProductPriceService,
     ],

@@ -82,6 +82,7 @@ import {
     plainCards,
     sumCards,
 } from './helpers/cards';
+import { freshDeleted, stashDeleted } from './helpers/deleted-transactions';
 
 const SAVINGS_CATEGORY = 'savings';
 const ESSENTIALS_CATEGORY = 'essentials';
@@ -365,6 +366,25 @@ export class TransactionsService {
             throw new BadRequestException(
                 'Move money between cards with a transfer',
             );
+        }
+
+        if (
+            userTransactionsInfo.transactions.some(
+                (item) => item.id === transaction.id,
+            )
+        ) {
+            return {
+                message: 'Transaction already added',
+                updatedTotals: {
+                    totalAmount: userTransactionsInfo.totalAmount,
+                    totalIncome: userTransactionsInfo.totalIncome,
+                    totalSpend: userTransactionsInfo.totalSpend,
+                },
+                updatedCards: this.prepareCards(userTransactionsInfo),
+                updatedItems: userTransactionsInfo.transactions,
+                updatedSavingsOperations:
+                    userTransactionsInfo.savingsOperations || [],
+            };
         }
 
         const cards = this.prepareCards(userTransactionsInfo);
@@ -1684,6 +1704,7 @@ export class TransactionsService {
 
         const updateData: Partial<AllTransactionsInfo> = {
             transactions: [],
+            deletedTransactions: [],
             savingsOperations: updatedSavingsOperations,
         };
         let essentialsArray: EssentialItemDto[] | undefined;
@@ -1904,6 +1925,11 @@ export class TransactionsService {
                 userTransactionsInfo.transactions.filter(
                     (t) => t.id !== transactionId,
                 );
+            userTransactionsInfo.deletedTransactions = stashDeleted(
+                userTransactionsInfo.deletedTransactions,
+                transactionToDelete,
+                undefined,
+            );
             userTransactionsInfo.cards = updatedCards;
             Object.assign(userTransactionsInfo, updatedTotals);
             await userTransactionsInfo.save();
@@ -1985,6 +2011,11 @@ export class TransactionsService {
         userTransactionsInfo.cards = updatedCards;
         Object.assign(userTransactionsInfo, updatedTotals);
         userTransactionsInfo.savingsOperations = updatedSavingsOperations;
+        userTransactionsInfo.deletedTransactions = stashDeleted(
+            userTransactionsInfo.deletedTransactions,
+            transactionToDelete,
+            linkedSavingsOperation,
+        );
 
         await userTransactionsInfo.save();
 
@@ -1995,6 +2026,121 @@ export class TransactionsService {
             updatedItems: userTransactionsInfo.transactions,
             updatedSavingsOperations,
             updatedCards,
+        };
+    }
+
+    async restoreTransaction(
+        { transactionId }: DeleteTransaction,
+        req: AuthenticatedRequest,
+    ) {
+        const userId = this.getUserIdOrThrow(req);
+        const userTransactionsInfo = await this.getUserDataOrThrow(userId);
+
+        const stash = freshDeleted(userTransactionsInfo.deletedTransactions);
+        const entry = stash.find(
+            (item) => item.transaction.id === transactionId,
+        );
+        if (!entry) {
+            throw new BadRequestException(
+                'This operation can no longer be restored',
+            );
+        }
+
+        const rest = stash.filter((item) => item !== entry);
+        const { transaction, savingsOperation } = entry;
+
+        if (
+            userTransactionsInfo.transactions.some(
+                (item) => item.id === transaction.id,
+            )
+        ) {
+            userTransactionsInfo.deletedTransactions = rest;
+            await userTransactionsInfo.save();
+            throw new BadRequestException('This operation is already back');
+        }
+
+        const cards = this.prepareCards(userTransactionsInfo);
+        const card = findCard(cards, transaction.cardId);
+        let updatedCards: CardRecord[];
+        let updatedTotals: {
+            totalAmount: number;
+            totalIncome: number;
+            totalSpend: number;
+        };
+
+        if (transaction.transactionType === TransactionType.TRANSFER) {
+            const destination = findCard(cards, transaction.toCardId);
+            ensureCardFunds(card, transaction.value);
+            updatedCards = changeCardBalance(
+                changeCardBalance(cards, card.id, -transaction.value),
+                destination.id,
+                transaction.value,
+            );
+            updatedTotals = {
+                totalAmount: sumCards(updatedCards),
+                totalIncome: userTransactionsInfo.totalIncome,
+                totalSpend: userTransactionsInfo.totalSpend,
+            };
+        } else {
+            if (transaction.transactionType === TransactionType.EXPENSE) {
+                ensureCardFunds(card, transaction.value);
+            }
+            updatedCards = this.moveCardMoney(
+                cards,
+                card.id,
+                transaction.value,
+                transaction.transactionType,
+            );
+            updatedTotals = {
+                ...this.calculationService.calculateAllTotals(
+                    userTransactionsInfo.totalAmount,
+                    userTransactionsInfo.totalIncome,
+                    userTransactionsInfo.totalSpend,
+                    transaction.value,
+                    transaction.transactionType,
+                ),
+                totalAmount: sumCards(updatedCards),
+            };
+        }
+
+        if (savingsOperation) {
+            const savingsOperations = (userTransactionsInfo.savingsOperations ||
+                []) as SavingsOperationDto[];
+            const restored = savingsOperations.some(
+                (operation) => operation.id === savingsOperation.id,
+            )
+                ? savingsOperations
+                : [savingsOperation, ...savingsOperations];
+            const leavesNegativeBalance = Object.values(SavingsStorage).some(
+                (storage) =>
+                    this.getSavingsStorageBalance(
+                        restored,
+                        storage,
+                        savingsOperation.currency,
+                    ) < 0,
+            );
+            if (leavesNegativeBalance) {
+                throw new BadRequestException(
+                    'Savings have changed since, so this operation cannot be restored',
+                );
+            }
+            userTransactionsInfo.savingsOperations = restored;
+        }
+
+        userTransactionsInfo.transactions.unshift(transaction);
+        userTransactionsInfo.cards = updatedCards;
+        userTransactionsInfo.deletedTransactions = rest;
+        Object.assign(userTransactionsInfo, updatedTotals);
+        await userTransactionsInfo.save();
+
+        return {
+            message: 'Operation restored',
+            restoredTransaction: transaction,
+            updatedTotals,
+            updatedCards,
+            updatedItems: userTransactionsInfo.transactions,
+            updatedSavingsOperations:
+                userTransactionsInfo.savingsOperations || [],
         };
     }
 

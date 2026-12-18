@@ -68,4 +68,10 @@ export class TransactionDto {
 
     @Equals(undefined)
     essential?: boolean;
+
+    @Equals(undefined)
+    source?: 'monobank';
+
+    @Equals(undefined)
+    bankId?: string;
 }

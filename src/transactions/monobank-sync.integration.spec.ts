@@ -1,0 +1,327 @@
+import 'reflect-metadata';
+import { ConfigService } from '@nestjs/config';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import mongoose, { Model } from 'mongoose';
+import { AuthenticatedRequest } from 'src/app.controller';
+import { CalculationService } from './helpers/calculation.service';
+import { deriveEncryptionKey, encryptSecret } from './helpers/secret-cipher';
+import { toDayKey } from './helpers/streak';
+import { MonobankSyncService } from './monobank-sync.service';
+import {
+    AllTransactionsInfo,
+    AllTransactionsInfoSchema,
+} from './schemas/all-info.schema';
+
+jest.setTimeout(120000);
+
+const userId = '507f1f77bcf86cd799439013';
+const request = { userId } as AuthenticatedRequest;
+const SECRET = 'connections-test-secret';
+
+describe('Monobank card sync', () => {
+    let server: MongoMemoryServer;
+    let model: Model<AllTransactionsInfo>;
+    let service: MonobankSyncService;
+    let fetchSpy: jest.SpyInstance;
+
+    beforeAll(async () => {
+        server = await MongoMemoryServer.create();
+        await mongoose.connect(server.getUri());
+        model = mongoose.model(
+            AllTransactionsInfo.name,
+            AllTransactionsInfoSchema,
+        ) as unknown as Model<AllTransactionsInfo>;
+        const values: Record<string, string> = {
+            'connections.secret': SECRET,
+            'app.backendUrl': 'https://api.example.com/',
+        };
+        service = new MonobankSyncService(model, new CalculationService(), {
+            get: (key: string) => values[key],
+        } as unknown as ConfigService);
+    });
+
+    afterAll(async () => {
+        await mongoose.disconnect();
+        await server.stop();
+    });
+
+    beforeEach(async () => {
+        fetchSpy = jest
+            .spyOn(global, 'fetch')
+            .mockResolvedValue(new Response(null, { status: 200 }));
+        await model.deleteMany({});
+        await model.collection.insertOne({
+            userId,
+            currency: 'uah',
+            totalAmount: 1500,
+            totalIncome: 0,
+            totalSpend: 0,
+            nextMonthTotalAmount: 0,
+            savePercent: 0,
+            lastProcessedMonth: toDayKey().slice(0, 7),
+            cards: [
+                {
+                    id: 'mono',
+                    name: 'Mono',
+                    skin: 'default',
+                    balance: 1000,
+                    createdAt: '2026-01-01T00:00:00.000Z',
+                },
+                {
+                    id: 'cash',
+                    name: 'Cash',
+                    skin: 'default',
+                    balance: 500,
+                    createdAt: '2026-01-01T00:00:00.000Z',
+                },
+            ],
+            transactions: [],
+            monobankToken: encryptSecret(
+                'mono-token',
+                deriveEncryptionKey(SECRET),
+            ),
+        });
+    });
+
+    afterEach(() => fetchSpy.mockRestore());
+
+    const read = async () =>
+        (await model.collection.findOne({ userId })) as unknown as {
+            cards: { id: string; balance: number }[];
+            totalAmount: number;
+            totalSpend: number;
+            totalIncome: number;
+            transactions: {
+                id: string;
+                transactionType: string;
+                value: number;
+                categorie: string;
+                description: string;
+                cardId: string;
+                source?: string;
+            }[];
+            monobankWebhook?: { secret: string; url: string };
+        };
+
+    const link = () =>
+        service.setLinks(
+            {
+                links: [
+                    {
+                        accountId: 'black-uah',
+                        cardId: 'mono',
+                        currencyCode: 980,
+                        balance: 1_234_56,
+                        creditLimit: 0,
+                    },
+                ],
+            },
+            request,
+        );
+
+    const event = (
+        id: string,
+        amount: number,
+        balance: number,
+        mcc = 5411,
+    ) => ({
+        type: 'StatementItem',
+        data: {
+            account: 'black-uah',
+            statementItem: {
+                id,
+                time: Math.floor(Date.parse('2026-12-18T09:51:00.000Z') / 1000),
+                description: 'Сільпо',
+                mcc,
+                amount,
+                balance,
+            },
+        },
+    });
+
+    it('registers the webhook and aligns the card with the bank balance', async () => {
+        const result = await link();
+        const stored = await read();
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+        expect(url).toBe('https://api.monobank.ua/personal/webhook');
+        expect((init.headers as Record<string, string>)['X-Token']).toBe(
+            'mono-token',
+        );
+        expect(
+            (JSON.parse(init.body as string) as { webHookUrl: string })
+                .webHookUrl,
+        ).toBe(stored.monobankWebhook?.url);
+        expect(stored.monobankWebhook?.url).toMatch(
+            /^https:\/\/api\.example\.com\/monobank\/webhook\/[a-f0-9]{48}$/,
+        );
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            1234.56,
+        );
+        expect(stored.totalAmount).toBe(1734.56);
+        expect(result.active).toBe(true);
+    });
+
+    it('imports a purchase once and follows the bank balance', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+
+        await service.handleWebhook(secret, event('op1', -45_50, 1_189_06));
+        await service.handleWebhook(secret, event('op1', -45_50, 1_189_06));
+
+        const stored = await read();
+        expect(stored.transactions).toHaveLength(1);
+        expect(stored.transactions[0]).toMatchObject({
+            id: 'mono-op1',
+            transactionType: 'expense',
+            value: 45.5,
+            categorie: 'groceries',
+            description: 'Сільпо',
+            cardId: 'mono',
+            source: 'monobank',
+        });
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            1189.06,
+        );
+        expect(stored.totalSpend).toBe(45.5);
+        expect(stored.totalAmount).toBe(1689.06);
+    });
+
+    it('records an incoming payment as income', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+
+        await service.handleWebhook(
+            secret,
+            event('op2', 2000_00, 3234_56, 4829),
+        );
+
+        const stored = await read();
+        expect(stored.transactions[0]).toMatchObject({
+            transactionType: 'income',
+            value: 2000,
+            categorie: 'income',
+        });
+        expect(stored.totalIncome).toBe(2000);
+    });
+
+    it('ignores unknown secrets, unlinked accounts and other events', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+
+        await service.handleWebhook('f'.repeat(48), event('x1', -100, 0));
+        await service.handleWebhook(secret, {
+            ...event('x2', -100, 0),
+            data: { ...event('x2', -100, 0).data, account: 'other' },
+        });
+        await service.handleWebhook(secret, { type: 'Ping' });
+
+        expect((await read()).transactions).toHaveLength(0);
+    });
+
+    it('refuses an account in another currency and unregisters when unlinked', async () => {
+        await expect(
+            service.setLinks(
+                {
+                    links: [
+                        {
+                            accountId: 'usd',
+                            cardId: 'mono',
+                            currencyCode: 840,
+                            balance: 0,
+                            creditLimit: 0,
+                        },
+                    ],
+                },
+                request,
+            ),
+        ).rejects.toThrow('main currency');
+
+        await link();
+        fetchSpy.mockClear();
+        await service.setLinks({ links: [] }, request);
+
+        const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+        expect(
+            (JSON.parse(init.body as string) as { webHookUrl: string })
+                .webHookUrl,
+        ).toBe('');
+        expect((await read()).monobankWebhook).toBeUndefined();
+    });
+
+    it('links a purchase that was already written down by hand instead of adding it again', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    transactions: [
+                        {
+                            id: 'manual',
+                            transactionType: 'expense',
+                            value: 45.5,
+                            date: '2026-12-18T10:30:00.000Z',
+                            categorie: 'groceries',
+                            description: 'продукти',
+                            cardId: 'mono',
+                        },
+                    ],
+                },
+            },
+        );
+
+        await service.handleWebhook(secret, event('op1', -45_50, 1_189_06));
+        await service.handleWebhook(secret, event('op1', -45_50, 1_189_06));
+        await service.handleWebhook(secret, event('op2', -45_50, 1_143_56));
+
+        const stored = await read();
+        expect(stored.transactions.map((item) => item.id)).toEqual([
+            'mono-op2',
+            'manual',
+        ]);
+        expect(
+            (stored.transactions[1] as unknown as { bankId?: string }).bankId,
+        ).toBe('op1');
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            1143.56,
+        );
+    });
+
+    it('does not turn a transfer between own cards into income', async () => {
+        await link();
+        const secret = (await read()).monobankWebhook!.secret;
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    transactions: [
+                        {
+                            id: 'move',
+                            transactionType: 'transfer',
+                            value: 300,
+                            date: '2026-12-18T09:00:00.000Z',
+                            categorie: 'transfers',
+                            description: '',
+                            cardId: 'cash',
+                            toCardId: 'mono',
+                        },
+                    ],
+                },
+            },
+        );
+
+        await service.handleWebhook(
+            secret,
+            event('top', 300_00, 1_534_56, 4829),
+        );
+
+        const stored = await read();
+        expect(stored.transactions).toHaveLength(1);
+        expect(stored.totalIncome).toBe(0);
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            1534.56,
+        );
+    });
+});

@@ -9,6 +9,7 @@ import { TransactionsModule } from './transactions/transactions.module';
 import config from './config/config';
 import { SessionsModule } from './sessions/sessions.module';
 import { AdminModule } from './admin/admin.module';
+import { ScheduleModule } from '@nestjs/schedule';
 
 @Module({
     imports: [
@@ -32,6 +33,7 @@ import { AdminModule } from './admin/admin.module';
             }),
             inject: [ConfigService],
         }),
+        ScheduleModule.forRoot(),
         SessionsModule,
         AuthModule,
         TransactionsModule,
