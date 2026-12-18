@@ -9,6 +9,7 @@ import {
     ValidateIf,
 } from 'class-validator';
 import { SavingsCurrency, SavingsStorage } from './savings.dto';
+import { IsNotFutureDate } from './not-future-date';
 
 export enum TransactionType {
     EXPENSE = 'expense',
@@ -25,6 +26,7 @@ export class TransactionDto {
     @Min(0.01)
     value: number;
     @IsDateString()
+    @IsNotFutureDate()
     date: Date;
     @IsString()
     categorie: string;

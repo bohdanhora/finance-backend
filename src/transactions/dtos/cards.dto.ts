@@ -12,6 +12,7 @@ import {
     Min,
     ValidateIf,
 } from 'class-validator';
+import { IsNotFutureDate } from './not-future-date';
 
 export const CARD_COVER_MAX_LENGTH = 400_000;
 export const CARD_COVER_PATTERN =
@@ -111,6 +112,7 @@ export class CardTransferDto {
 
     @IsOptional()
     @IsDateString()
+    @IsNotFutureDate()
     date?: string;
 
     @IsOptional()

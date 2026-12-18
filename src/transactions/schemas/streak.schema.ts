@@ -17,6 +17,9 @@ export class Streak {
 
     @Prop({ type: [Number], required: true, default: [] })
     celebrated: number[];
+
+    @Prop()
+    freeFreezeAt?: string;
 }
 
 export const StreakSchema = SchemaFactory.createForClass(Streak);

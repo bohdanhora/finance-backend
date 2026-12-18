@@ -6,7 +6,9 @@ import {
     Put,
     Req,
     UseGuards,
+    UseInterceptors,
 } from '@nestjs/common';
+import { UserWriteLockInterceptor } from 'src/guards/user-write-lock';
 import { AuthenticatedRequest } from 'src/app.controller';
 import { AuthGuard } from 'src/guards/auth.guard';
 import { PetService } from './pet.service';
@@ -18,6 +20,7 @@ import {
 } from './dtos/pet.dto';
 
 @UseGuards(AuthGuard)
+@UseInterceptors(UserWriteLockInterceptor)
 @Controller('transactions/pet')
 export class PetController {
     constructor(private readonly petService: PetService) {}

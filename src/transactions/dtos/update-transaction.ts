@@ -9,6 +9,7 @@ import {
 } from 'class-validator';
 import { TransactionType } from './transaction.dto';
 import { SavingsCurrency, SavingsStorage } from './savings.dto';
+import { IsNotFutureDate } from './not-future-date';
 
 export class UpdateTransactionDto {
     @IsString()
@@ -21,6 +22,7 @@ export class UpdateTransactionDto {
     @IsString()
     description: string;
     @IsDateString()
+    @IsNotFutureDate()
     date: Date;
     @IsString()
     categorie: string;

@@ -276,7 +276,7 @@ describe('streak freezes', () => {
     });
 
     it('breaks the run when the gap is longer than the freezes', () => {
-        const visit = registerStreakVisit(stored, '2026-11-16', 1);
+        const visit = registerStreakVisit(stored, '2026-11-17', 1);
         expect(visit.streak.current).toBe(1);
         expect(visit.frozen).toBeUndefined();
     });

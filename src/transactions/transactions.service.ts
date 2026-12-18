@@ -1756,58 +1756,51 @@ export class TransactionsService {
         req: AuthenticatedRequest,
     ) {
         const userId = this.getUserIdOrThrow(req);
-        const userData = await this.getUserDataOrThrow(userId);
-
-        const storedStreak = userData.streak as
-            | (StreakState & { toObject?: () => StreakState })
-            | undefined;
-        const stored = storedStreak?.toObject?.() ?? storedStreak ?? null;
-
-        const storedPet = userData.pet as
-            | (Partial<PetState> & { toObject?: () => Partial<PetState> })
-            | undefined;
-        const pet = normalizePetState(
-            storedPet?.toObject?.() ?? storedPet ?? null,
-        );
-
         const visitDay = resolveVisitDay(day);
-        let { streak, changed, reached, frozen } = registerStreakVisit(
-            stored,
-            visitDay,
-            pet.freezes,
-        );
 
-        let saved = false;
-        if (frozen) {
+        for (let attempt = 0; ; attempt += 1) {
+            const userData = await this.getUserDataOrThrow(userId);
+
+            const storedStreak = userData.streak as
+                | (StreakState & { toObject?: () => StreakState })
+                | undefined;
+            const stored = storedStreak?.toObject?.() ?? storedStreak ?? null;
+
+            const storedPet = userData.pet as
+                | (Partial<PetState> & { toObject?: () => Partial<PetState> })
+                | undefined;
+            const pet = normalizePetState(
+                storedPet?.toObject?.() ?? storedPet ?? null,
+            );
+
+            const { streak, changed, reached, frozen, spent } =
+                registerStreakVisit(stored, visitDay, pet.freezes);
+
+            const result = {
+                message: changed ? 'Streak updated' : 'Streak already recorded',
+                streak,
+                reached,
+                frozen: frozen ?? 0,
+            };
+
+            if (!changed) return result;
+
             const { matchedCount } =
                 await this.AllTransactionsInfoModel.updateOne(
-                    { userId, 'pet.freezes': { $gte: frozen } },
-                    { $set: { streak }, $inc: { 'pet.freezes': -frozen } },
+                    {
+                        userId,
+                        'streak.lastVisit': stored?.lastVisit ?? {
+                            $exists: false,
+                        },
+                        ...(spent ? { 'pet.freezes': { $gte: spent } } : {}),
+                    },
+                    spent
+                        ? { $set: { streak }, $inc: { 'pet.freezes': -spent } }
+                        : { $set: { streak } },
                 );
-            if (matchedCount === 0) {
-                ({ streak, changed, reached, frozen } = registerStreakVisit(
-                    stored,
-                    visitDay,
-                    0,
-                ));
-            } else {
-                saved = true;
-            }
-        }
 
-        if (changed && !saved) {
-            await this.AllTransactionsInfoModel.updateOne(
-                { userId },
-                { $set: { streak } },
-            );
+            if (matchedCount > 0 || attempt >= 2) return result;
         }
-
-        return {
-            message: changed ? 'Streak updated' : 'Streak already recorded',
-            streak,
-            reached,
-            frozen: frozen ?? 0,
-        };
     }
 
     async setPercent({ percent }: SetPercentDto, req: AuthenticatedRequest) {

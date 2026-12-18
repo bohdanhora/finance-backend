@@ -7,12 +7,15 @@ export const STREAK_HISTORY_LENGTH = 30;
 /** Reaching one of these changes the flame and is announced once. */
 export const STREAK_MILESTONES = [10, 50, 100];
 
+export const FREE_FREEZE_INTERVAL = 7;
+
 export type StreakState = {
     lastVisit: string;
     current: number;
     best: number;
     history: string[];
     celebrated: number[];
+    freeFreezeAt?: string;
 };
 
 export type StreakVisit = {
@@ -22,6 +25,7 @@ export type StreakVisit = {
     /** The milestone this visit reached, when it deserves an announcement. */
     reached: number | null;
     frozen?: number;
+    spent?: number;
 };
 
 export const toDayKey = (date = new Date()): string =>
@@ -50,6 +54,14 @@ export const getDayDifference = (from: string, to: string): number =>
  */
 export const resolveVisitDay = (day: string, today = toDayKey()): string =>
     isDayKey(day) && Math.abs(getDayDifference(today, day)) <= 1 ? day : today;
+
+export const isFreeFreezeReady = (
+    stored: Pick<StreakState, 'freeFreezeAt'> | null | undefined,
+    day: string,
+): boolean =>
+    !stored?.freeFreezeAt ||
+    !isDayKey(stored.freeFreezeAt) ||
+    getDayDifference(stored.freeFreezeAt, day) >= FREE_FREEZE_INTERVAL;
 
 /**
  * Folds a visit into the stored streak: the next day continues the run, a
@@ -84,7 +96,10 @@ export const registerStreakVisit = (
     }
 
     const missed = gap - 1;
-    const frozen = missed > 0 && freezes >= missed ? missed : 0;
+    const free = isFreeFreezeReady(stored, day) ? 1 : 0;
+    const frozen = missed > 0 && free + freezes >= missed ? missed : 0;
+    const usedFree = frozen ? Math.min(free, frozen) : 0;
+    const spent = frozen - usedFree;
     const current = gap === 1 || frozen ? stored.current + 1 : 1;
 
     // A broken streak drops the milestones above the new count, so climbing
@@ -106,9 +121,14 @@ export const registerStreakVisit = (
                 -STREAK_HISTORY_LENGTH,
             ),
             celebrated: reached ? [...celebrated, reached] : celebrated,
+            ...(usedFree
+                ? { freeFreezeAt: day }
+                : stored.freeFreezeAt
+                  ? { freeFreezeAt: stored.freeFreezeAt }
+                  : {}),
         },
         changed: true,
         reached,
-        ...(frozen ? { frozen } : {}),
+        ...(frozen ? { frozen, spent } : {}),
     };
 };

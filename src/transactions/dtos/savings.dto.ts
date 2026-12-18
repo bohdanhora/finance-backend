@@ -16,6 +16,7 @@ import {
     ValidateIf,
     ValidateNested,
 } from 'class-validator';
+import { IsNotFutureDate } from './not-future-date';
 
 export enum SavingsCurrency {
     UAH = 'uah',
@@ -168,6 +169,7 @@ export class DeleteSavingsGoalDto {
 
     @IsOptional()
     @IsDateString()
+    @IsNotFutureDate()
     date?: string;
 }
 
@@ -200,6 +202,7 @@ export class SavingsOperationDto {
     currency: SavingsCurrency;
 
     @IsDateString()
+    @IsNotFutureDate()
     date: string;
 
     @IsOptional()

@@ -99,6 +99,64 @@ describe('registerStreakVisit', () => {
         expect(streak.history[29]).toBe('2026-09-03');
     });
 
+    it('bridges one missed day with the free weekly freeze', () => {
+        const visit = registerStreakVisit(
+            state({ lastVisit: '2026-12-16', current: 105 }),
+            '2026-12-18',
+        );
+
+        expect(visit.streak.current).toBe(106);
+        expect(visit.frozen).toBe(1);
+        expect(visit.spent).toBe(0);
+        expect(visit.streak.freeFreezeAt).toBe('2026-12-18');
+    });
+
+    it('waits a week before the free freeze works again', () => {
+        const stored = state({
+            lastVisit: '2026-12-16',
+            current: 20,
+            freeFreezeAt: '2026-12-12',
+        });
+
+        expect(registerStreakVisit(stored, '2026-12-18').streak.current).toBe(
+            1,
+        );
+
+        const paid = registerStreakVisit(stored, '2026-12-18', 1);
+        expect(paid.streak.current).toBe(21);
+        expect(paid.spent).toBe(1);
+        expect(paid.streak.freeFreezeAt).toBe('2026-12-12');
+
+        expect(
+            registerStreakVisit(
+                { ...stored, freeFreezeAt: '2026-12-11' },
+                '2026-12-18',
+            ).streak.current,
+        ).toBe(21);
+    });
+
+    it('combines the free freeze with bought ones for a longer gap', () => {
+        const visit = registerStreakVisit(
+            state({ lastVisit: '2026-12-14', current: 30 }),
+            '2026-12-18',
+            2,
+        );
+
+        expect(visit.streak.current).toBe(31);
+        expect(visit.frozen).toBe(3);
+        expect(visit.spent).toBe(2);
+    });
+
+    it('keeps the free freeze when no day was missed', () => {
+        const visit = registerStreakVisit(
+            state({ lastVisit: '2026-12-17', current: 3 }),
+            '2026-12-18',
+        );
+
+        expect(visit.streak.freeFreezeAt).toBeUndefined();
+        expect(visit.frozen).toBeUndefined();
+    });
+
     it('repairs a record whose stored day is unusable', () => {
         const { streak } = registerStreakVisit(
             state({ lastVisit: 'yesterday', current: 7, best: 9 }),

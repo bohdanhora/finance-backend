@@ -8,7 +8,9 @@ import {
     Query,
     Req,
     UseGuards,
+    UseInterceptors,
 } from '@nestjs/common';
+import { UserWriteLockInterceptor } from 'src/guards/user-write-lock';
 import { AuthenticatedRequest } from 'src/app.controller';
 import { AuthGuard } from 'src/guards/auth.guard';
 import { CardsService } from './cards.service';
@@ -21,6 +23,7 @@ import {
 } from './dtos/cards.dto';
 
 @UseGuards(AuthGuard)
+@UseInterceptors(UserWriteLockInterceptor)
 @Controller('transactions/cards')
 export class CardsController {
     constructor(private readonly cardsService: CardsService) {}

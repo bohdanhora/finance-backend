@@ -9,7 +9,9 @@ import {
     Req,
     UseGuards,
     Query,
+    UseInterceptors,
 } from '@nestjs/common';
+import { LockUser, UserWriteLockInterceptor } from 'src/guards/user-write-lock';
 import { TransactionsService } from './transactions.service';
 import { AuthenticatedRequest } from 'src/app.controller';
 import { AuthGuard } from 'src/guards/auth.guard';
@@ -43,6 +45,7 @@ import {
 } from './dtos/expected-income.dto';
 
 @UseGuards(AuthGuard)
+@UseInterceptors(UserWriteLockInterceptor)
 @Controller('transactions')
 export class TransactionsController {
     constructor(
@@ -51,6 +54,7 @@ export class TransactionsController {
     ) {}
 
     @Get('all-info')
+    @LockUser()
     async getAllInfo(
         @Req() req: AuthenticatedRequest,
         @Query() { currentMonth }: CurrentMonthDto,
