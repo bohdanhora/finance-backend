@@ -72,10 +72,7 @@ const convertMonthHistory = (
         const entry = toPlain(documentEntry);
         return {
             ...entry,
-            essentials: convertEssentials(
-                entry.essentials as EssentialItemDto[],
-                rate,
-            ),
+            essentials: convertEssentials(entry.essentials, rate),
             expectedIncomes: convertExpectedIncomes(
                 entry.expectedIncomes,
                 rate,

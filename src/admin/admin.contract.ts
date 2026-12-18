@@ -1,12 +1,7 @@
 export type AdminValue = string | number | boolean | null;
 
 export type AdminValueKind =
-    | 'text'
-    | 'number'
-    | 'boolean'
-    | 'date'
-    | 'datetime'
-    | 'email';
+    'text' | 'number' | 'boolean' | 'date' | 'datetime' | 'email';
 
 export interface AdminField {
     label: string;

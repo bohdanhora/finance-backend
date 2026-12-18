@@ -1222,8 +1222,8 @@ export class TransactionsService {
             throw new BadRequestException('The goal order does not match');
         }
 
-        const updatedGoals = ids.map(
-            (id) => goals.find((goal) => goal.id === id)!,
+        const updatedGoals = ids.map((id) =>
+            goals.find((goal) => goal.id === id)!,
         );
 
         await this.AllTransactionsInfoModel.updateOne(
@@ -1796,9 +1796,9 @@ export class TransactionsService {
         for (let attempt = 0; ; attempt += 1) {
             const userData = await this.getUserDataOrThrow(userId);
 
-            const storedStreak = userData.streak as
-                | (StreakState & { toObject?: () => StreakState })
-                | undefined;
+            const storedStreak:
+                (StreakState & { toObject?: () => StreakState }) | undefined =
+                userData.streak;
             const stored = storedStreak?.toObject?.() ?? storedStreak ?? null;
 
             const storedPet = userData.pet as

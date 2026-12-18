@@ -137,7 +137,7 @@ export class NotificationsService {
             ...userData.toObject(),
             pushSubscriptions: subscriptions,
             notificationSettings: settings,
-        } as AllTransactionsInfo);
+        });
     }
 
     async unsubscribe(
@@ -171,7 +171,7 @@ export class NotificationsService {
         return this.view({
             ...userData.toObject(),
             notificationSettings: settings,
-        } as AllTransactionsInfo);
+        });
     }
 
     async test(req: AuthenticatedRequest) {

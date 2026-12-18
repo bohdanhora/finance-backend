@@ -30,7 +30,7 @@ describe('Monobank card sync', () => {
         model = mongoose.model(
             AllTransactionsInfo.name,
             AllTransactionsInfoSchema,
-        ) as unknown as Model<AllTransactionsInfo>;
+        );
         const values: Record<string, string> = {
             'connections.secret': SECRET,
             'app.backendUrl': 'https://api.example.com/',

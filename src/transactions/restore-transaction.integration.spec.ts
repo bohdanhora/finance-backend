@@ -29,7 +29,7 @@ describe('deleting and restoring an operation', () => {
         model = mongoose.model(
             AllTransactionsInfo.name,
             AllTransactionsInfoSchema,
-        ) as unknown as Model<AllTransactionsInfo>;
+        );
         const users = mongoose.model(
             User.name,
             UserSchema,
@@ -70,17 +70,16 @@ describe('deleting and restoring an operation', () => {
         });
     });
 
-    const expense = (patch: Partial<TransactionDto> = {}): TransactionDto =>
-        ({
-            id: 'beer',
-            transactionType: TransactionType.EXPENSE,
-            value: 100,
-            date: new Date('2026-12-18T09:51:00.000Z'),
-            categorie: 'products',
-            description: 'beer',
-            cardId: 'main',
-            ...patch,
-        }) as TransactionDto;
+    const expense = (patch: Partial<TransactionDto> = {}): TransactionDto => ({
+        id: 'beer',
+        transactionType: TransactionType.EXPENSE,
+        value: 100,
+        date: new Date('2026-12-18T09:51:00.000Z'),
+        categorie: 'products',
+        description: 'beer',
+        cardId: 'main',
+        ...patch,
+    });
 
     const read = async () =>
         (await model.collection.findOne({ userId })) as unknown as {

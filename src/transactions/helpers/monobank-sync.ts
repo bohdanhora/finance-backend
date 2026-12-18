@@ -60,7 +60,7 @@ export const importedTransactionOf = (
         description,
         cardId,
         source: 'monobank',
-    } as TransactionDto;
+    };
 };
 
 export const parseWebhookEvent = (

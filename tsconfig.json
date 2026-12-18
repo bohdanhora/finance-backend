@@ -10,9 +10,14 @@
         "target": "ES2023",
         "sourceMap": true,
         "outDir": "./dist",
-        "baseUrl": "./",
+        "rootDir": "./src",
+        "paths": {
+            "src/*": ["./src/*"]
+        },
         "incremental": true,
+        "types": ["node", "jest"],
         "skipLibCheck": true,
+        "strict": false,
         "strictNullChecks": true,
         "forceConsistentCasingInFileNames": true,
         "noImplicitAny": false,

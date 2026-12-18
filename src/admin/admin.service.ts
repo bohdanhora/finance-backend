@@ -223,7 +223,9 @@ export class AdminService {
             this.sessions.deleteMany({ userId: objectId }),
             this.refreshTokens.deleteMany({ userId: objectId }),
             this.resetTokens.deleteMany({ userId: objectId }),
-            this.finances.deleteMany({ userId: { $in: [id, objectId] } }),
+            this.finances.deleteMany({
+                userId: { $in: [id, String(objectId)] },
+            }),
         ]);
     }
 

@@ -33,7 +33,7 @@ describe('concurrent writes against a real database', () => {
         model = mongoose.model(
             AllTransactionsInfo.name,
             AllTransactionsInfoSchema,
-        ) as unknown as Model<AllTransactionsInfo>;
+        );
         const users = mongoose.model(
             User.name,
             UserSchema,

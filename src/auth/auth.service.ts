@@ -13,7 +13,7 @@ import { User, UserDocument, isEmailVerified } from './schemas/user.schema';
 import { Model, Types } from 'mongoose';
 import * as bcrypt from 'bcrypt';
 import { LoginDto } from './dtos/login.dto';
-import { JwtService } from '@nestjs/jwt';
+import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { v4 as uuidv4 } from 'uuid';
 import { SessionContext, SessionsService } from 'src/sessions/sessions.service';
 import { SessionEndReason, SessionMethod } from 'src/sessions/session.schema';
@@ -63,7 +63,7 @@ export class AuthService {
 
     private async createFinances(userId: Types.ObjectId) {
         await this.AllTransactionsInfoModel.create({
-            userId,
+            userId: String(userId),
             totalAmount: 0,
             totalIncome: 0,
             totalSpend: 0,
@@ -162,7 +162,7 @@ export class AuthService {
             await Promise.all([
                 this.ResetTokenModel.deleteMany({ userId: existing._id }),
                 this.AllTransactionsInfoModel.deleteMany({
-                    userId: { $in: [oldId, existing._id] },
+                    userId: { $in: [String(oldId), String(existing._id)] },
                 }),
                 this.UserModel.deleteOne({ _id: existing._id }),
             ]);
@@ -294,8 +294,9 @@ export class AuthService {
         const accessToken = this.jwtService.sign(
             { userId, sid: sessionId },
             {
-                expiresIn:
-                    this.configService.get<string>('jwt.accessTokenTtl')!,
+                expiresIn: this.configService.get<string>(
+                    'jwt.accessTokenTtl',
+                )! as JwtSignOptions['expiresIn'],
             },
         );
 
@@ -475,7 +476,7 @@ export class AuthService {
             });
 
             await this.AllTransactionsInfoModel.create({
-                userId: user._id,
+                userId: String(user._id),
                 totalAmount: 0,
                 totalIncome: 0,
                 totalSpend: 0,

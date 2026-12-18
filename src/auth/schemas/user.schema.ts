@@ -9,8 +9,8 @@ export class User {
     @Prop({ required: true, unique: true })
     email: string;
 
-    @Prop()
-    password?: string;
+    @Prop({ type: String })
+    password?: string | null;
 
     @Prop({ default: 'local' })
     registeredVia: 'local' | 'google';
