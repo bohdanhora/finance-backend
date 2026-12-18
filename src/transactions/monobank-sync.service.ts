@@ -2,6 +2,7 @@ import {
     BadRequestException,
     Injectable,
     Logger,
+    NotFoundException,
     ServiceUnavailableException,
     UnauthorizedException,
 } from '@nestjs/common';
@@ -11,7 +12,7 @@ import { randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
 import { AuthenticatedRequest } from 'src/app.controller';
 import { userWriteQueue } from 'src/guards/user-write-lock';
-import { MonobankLinksDto } from './dtos/monobank-sync.dto';
+import { MonobankImportDto, MonobankLinksDto } from './dtos/monobank-sync.dto';
 import { CalculationService } from './helpers/calculation.service';
 import {
     buildCardsMigration,
@@ -26,10 +27,14 @@ import {
     isAlreadyImported,
     linkedCardBalance,
     MonobankLink,
+    MonobankStatementItem,
     parseWebhookEvent,
 } from './helpers/monobank-sync';
 import { decryptSecret, deriveEncryptionKey } from './helpers/secret-cipher';
-import { AllTransactionsInfo } from './schemas/all-info.schema';
+import {
+    AllTransactionsInfo,
+    AllTransactionsInfoDocument,
+} from './schemas/all-info.schema';
 
 const MONOBANK_API = 'https://api.monobank.ua/personal';
 
@@ -211,6 +216,101 @@ export class MonobankSyncService {
         };
     }
 
+    private applyItem(
+        userData: AllTransactionsInfoDocument,
+        link: MonobankLink,
+        item: MonobankStatementItem,
+    ): 'added' | 'linked' | 'skipped' {
+        const transaction = importedTransactionOf(item, link.cardId);
+        if (!transaction || isAlreadyImported(userData.transactions, item.id)) {
+            return 'skipped';
+        }
+
+        const cards = this.cardsOf(userData);
+        if (!cards.some((card) => card.id === link.cardId)) return 'skipped';
+
+        const bankCards = cards.map((card) =>
+            card.id === link.cardId
+                ? {
+                      ...card,
+                      balance: linkedCardBalance(
+                          item.balance,
+                          link.creditLimit,
+                      ),
+                  }
+                : card,
+        );
+
+        const recorded = findRecordedTwin(
+            userData.transactions,
+            transaction,
+            cards[0]?.id,
+        );
+        if (recorded) {
+            userData.transactions = userData.transactions.map((stored) =>
+                stored.id === recorded.id
+                    ? { ...stored, bankId: item.id }
+                    : stored,
+            );
+            userData.cards = bankCards;
+            userData.totalAmount = sumCards(bankCards);
+            return 'linked';
+        }
+
+        const totals = this.calculation.calculateAllTotals(
+            userData.totalAmount,
+            userData.totalIncome,
+            userData.totalSpend,
+            transaction.value,
+            transaction.transactionType,
+        );
+        userData.transactions = [transaction, ...userData.transactions].sort(
+            (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
+        );
+        userData.cards = bankCards;
+        Object.assign(userData, totals, { totalAmount: sumCards(bankCards) });
+        return 'added';
+    }
+
+    async importItems(
+        { accountId, items, balance }: MonobankImportDto,
+        req: AuthenticatedRequest,
+    ) {
+        const userData = await this.model.findOne({
+            userId: this.userIdOf(req),
+        });
+        if (!userData) throw new NotFoundException('User data not found');
+
+        const link = (userData.monobankLinks || []).find(
+            (item) => item.accountId === accountId,
+        );
+        if (!link) {
+            throw new BadRequestException('This account is not linked');
+        }
+
+        let added = 0;
+        let linked = 0;
+        for (const item of [...items].sort((a, b) => a.time - b.time)) {
+            const result = this.applyItem(userData, link, item);
+            if (result === 'added') added += 1;
+            if (result === 'linked') linked += 1;
+        }
+
+        const cards = this.cardsOf(userData).map((card) =>
+            card.id === link.cardId
+                ? {
+                      ...card,
+                      balance: linkedCardBalance(balance, link.creditLimit),
+                  }
+                : card,
+        );
+        userData.cards = cards;
+        userData.totalAmount = sumCards(cards);
+        await userData.save();
+
+        return { added, linked };
+    }
+
     async handleWebhook(secret: string, body: unknown) {
         const event = parseWebhookEvent(body);
         if (!event || !/^[a-f0-9]{48}$/.test(secret)) return;
@@ -229,71 +329,12 @@ export class MonobankSyncService {
             );
             if (!link) return;
 
-            const transaction = importedTransactionOf(event.item, link.cardId);
-            if (
-                !transaction ||
-                isAlreadyImported(userData.transactions, event.item.id)
-            ) {
-                return;
-            }
-
-            const cards = this.cardsOf(userData);
-            if (!cards.some((card) => card.id === link.cardId)) return;
-
-            const recorded = findRecordedTwin(
-                userData.transactions,
-                transaction,
-                cards[0]?.id,
-            );
-            if (recorded) {
-                const bankCards = cards.map((card) =>
-                    card.id === link.cardId
-                        ? {
-                              ...card,
-                              balance: linkedCardBalance(
-                                  event.item.balance,
-                                  link.creditLimit,
-                              ),
-                          }
-                        : card,
-                );
-                userData.transactions = userData.transactions.map((item) =>
-                    item.id === recorded.id
-                        ? { ...item, bankId: event.item.id }
-                        : item,
-                );
-                userData.cards = bankCards;
-                userData.totalAmount = sumCards(bankCards);
-                await userData.save();
-                return;
-            }
-
-            const updatedCards = cards.map((card) =>
-                card.id === link.cardId
-                    ? {
-                          ...card,
-                          balance: linkedCardBalance(
-                              event.item.balance,
-                              link.creditLimit,
-                          ),
-                      }
-                    : card,
-            );
-            const totals = this.calculation.calculateAllTotals(
-                userData.totalAmount,
-                userData.totalIncome,
-                userData.totalSpend,
-                transaction.value,
-                transaction.transactionType,
-            );
-
-            userData.transactions.unshift(transaction);
-            userData.cards = updatedCards;
-            Object.assign(userData, totals, {
-                totalAmount: sumCards(updatedCards),
-            });
+            const result = this.applyItem(userData, link, event.item);
+            if (result === 'skipped') return;
             await userData.save();
-            this.logger.log('Imported a Monobank operation');
+            if (result === 'added') {
+                this.logger.log('Imported a Monobank operation');
+            }
         });
     }
 }

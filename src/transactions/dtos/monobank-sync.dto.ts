@@ -3,6 +3,7 @@ import {
     ArrayMaxSize,
     IsArray,
     IsInt,
+    IsOptional,
     IsString,
     MaxLength,
     Min,
@@ -35,4 +36,48 @@ export class MonobankLinksDto {
     @ValidateNested({ each: true })
     @Type(() => MonobankLinkDto)
     links: MonobankLinkDto[];
+}
+
+export class MonobankStatementItemDto {
+    @IsString()
+    @MaxLength(100)
+    id: string;
+
+    @IsInt()
+    time: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    description?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500)
+    comment?: string;
+
+    @IsOptional()
+    @IsInt()
+    mcc?: number;
+
+    @IsInt()
+    amount: number;
+
+    @IsInt()
+    balance: number;
+}
+
+export class MonobankImportDto {
+    @IsString()
+    @MaxLength(100)
+    accountId: string;
+
+    @IsArray()
+    @ArrayMaxSize(100)
+    @ValidateNested({ each: true })
+    @Type(() => MonobankStatementItemDto)
+    items: MonobankStatementItemDto[];
+
+    @IsInt()
+    balance: number;
 }

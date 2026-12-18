@@ -278,11 +278,11 @@ describe('Monobank card sync', () => {
 
         const stored = await read();
         expect(stored.transactions.map((item) => item.id)).toEqual([
-            'mono-op2',
             'manual',
+            'mono-op2',
         ]);
         expect(
-            (stored.transactions[1] as unknown as { bankId?: string }).bankId,
+            (stored.transactions[0] as unknown as { bankId?: string }).bankId,
         ).toBe('op1');
         expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
             1143.56,
@@ -323,5 +323,72 @@ describe('Monobank card sync', () => {
         expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
             1534.56,
         );
+    });
+
+    it('adds operations missed before linking without charging the card twice', async () => {
+        await link();
+        await model.collection.updateOne(
+            { userId },
+            {
+                $set: {
+                    transactions: [
+                        {
+                            id: 'manual',
+                            transactionType: 'expense',
+                            value: 20,
+                            date: '2026-12-18T08:00:00.000Z',
+                            categorie: 'restaurant',
+                            description: 'кава',
+                            cardId: 'mono',
+                        },
+                    ],
+                },
+            },
+        );
+        const at = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
+        const items = [
+            {
+                id: 'a',
+                time: at('2026-12-18T08:05:00Z'),
+                description: "Кав'ярня",
+                mcc: 5814,
+                amount: -20_00,
+                balance: 1_214_56,
+            },
+            {
+                id: 'b',
+                time: at('2026-12-18T10:00:00Z'),
+                description: 'Сільпо',
+                mcc: 5411,
+                amount: -50_00,
+                balance: 1_164_56,
+            },
+        ];
+
+        const first = await service.importItems(
+            { accountId: 'black-uah', items, balance: 1_164_56 },
+            request,
+        );
+        const again = await service.importItems(
+            { accountId: 'black-uah', items, balance: 1_164_56 },
+            request,
+        );
+
+        expect(first).toEqual({ added: 1, linked: 1 });
+        expect(again).toEqual({ added: 0, linked: 0 });
+        const stored = await read();
+        expect(stored.transactions.map((item) => item.id)).toEqual([
+            'mono-b',
+            'manual',
+        ]);
+        expect(stored.cards.find((card) => card.id === 'mono')?.balance).toBe(
+            1164.56,
+        );
+        await expect(
+            service.importItems(
+                { accountId: 'other', items, balance: 0 },
+                request,
+            ),
+        ).rejects.toThrow('This account is not linked');
     });
 });

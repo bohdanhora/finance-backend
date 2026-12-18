@@ -13,7 +13,7 @@ import {
 import { AuthenticatedRequest } from 'src/app.controller';
 import { AuthGuard } from 'src/guards/auth.guard';
 import { UserWriteLockInterceptor } from 'src/guards/user-write-lock';
-import { MonobankLinksDto } from './dtos/monobank-sync.dto';
+import { MonobankImportDto, MonobankLinksDto } from './dtos/monobank-sync.dto';
 import { MonobankSyncService } from './monobank-sync.service';
 
 @UseGuards(AuthGuard)
@@ -30,6 +30,14 @@ export class MonobankLinksController {
     @Put('links')
     setLinks(@Body() data: MonobankLinksDto, @Req() req: AuthenticatedRequest) {
         return this.sync.setLinks(data, req);
+    }
+
+    @Post('import')
+    importItems(
+        @Body() data: MonobankImportDto,
+        @Req() req: AuthenticatedRequest,
+    ) {
+        return this.sync.importItems(data, req);
     }
 }
 
